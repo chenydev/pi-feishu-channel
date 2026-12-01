@@ -123,11 +123,13 @@ pi install git:github.com/chenydev/pi-feishu-channel@<new-tag-or-commit>
 mkdir -p ~/.pi/agent/feishu-channel
 cp <clone-or-repo>/config.example.json ~/.pi/agent/feishu-channel/config.json
 chmod 600 ~/.pi/agent/feishu-channel/config.json
-# 填入 appId / appSecret，并把 allowChats 限定为测试群
+# 把 allowChats 限定为测试群
 ```
 
 配置目录默认取 pi 的 agent 目录（`pi.getAgentDir()`，通常 `~/.pi/agent`）；
 可用 `FEISHU_CHANNEL_HOME` 改写（容器里就是显式设成 pi 的配置目录）。
+
+启动前为 pi 进程设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。Pod 从 Kubernetes Secret 注入这两个变量，运行配置使用可写卷。见 [Pod 部署与旧配置迁移](docs/operations.md#14-pod-部署与旧配置迁移)。
 
 > 从 `pi-feishu-bridge` 升级：旧目录 `feishu-bridge/` 会在首次启动时自动改名为 `feishu-channel/`，
 > 原位置留一个软链接（日志 `feishu.config.migrated`）；旧环境变量 `FEISHU_BRIDGE_*` 仍然识别，
@@ -169,7 +171,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 - 环境变量优先于配置文件 —— 注意 shell 里残留的同名变量会静默覆盖配置文件；
 - 启动时校验配置，类型或取值不对时拒绝启动并列出全部问题；拼错的字段不报错，`/feishu doctor` 的 `config_fields` 项会列出来；
 - 改完配置后管理员发 `/feishu config reload`：「改后」列是「热加载」的字段立即生效，是「重启」的要重启进程；
-- 必填的只有 `appId` / `appSecret`。准入是默认拒绝的：`allowChats` 为空时不响应任何群，`allowUsers` 为空时只有管理员能私聊。
+- 准入是默认拒绝的：`allowChats` 为空时不响应任何群，`allowUsers` 为空时只有管理员能私聊。
   `allowUsersAllGroups` 里的人在所有群都能用（包括没放行的群），不放开私聊。
 
 **时区**：在容器里运行时，基础镜像通常是 UTC，需要给容器设置 `TZ`（例如 `Asia/Shanghai`），或设置 `timezone` / `FEISHU_TIMEZONE`。

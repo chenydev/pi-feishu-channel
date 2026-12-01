@@ -1,6 +1,4 @@
 {
-  "appId": "cli_xxxxxxxxxxxxxxxx",
-  "appSecret": "replace-me",
   "domain": "feishu",
   "timezone": "Asia/Shanghai",
   "groupPolicy": "mention",

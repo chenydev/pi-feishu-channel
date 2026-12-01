@@ -38,7 +38,7 @@
 
 | 检查项 | 内容 |
 |---|---|
-| `credentials`、`bot_identity`、`feishu_scopes` | 凭据、机器人身份、开放平台权限 |
+| `credentials`、`bot_identity`、`feishu_scopes` | 应用凭据是否齐全、机器人身份、开放平台权限 |
 | `transport`、`connection_stability`、`status_heartbeat` | 连接状态、抖动、心跳是否过期 |
 | `permissions`、`access_approvers` | 有效管理员（显式配置 + 应用归属人 / 应用管理员）、谁能批准开通 |
 | `config_fields` | 配置里无法识别的字段（通常是拼错了）；不报错，只提示 |
@@ -55,7 +55,7 @@
 管理员在飞书里发 `/feishu config reload`，不用重启：
 
 - 能热加载的字段（[configuration.md](configuration.md) 「改后」列为「热加载」）立即生效。群设定 `prompt`、工具档位 `tools`、默认工作区只在会话开始时用，对新会话生效；
-- 要重启的字段（应用凭据、超时、缓存容量、定时器间隔、可选能力的开关）不会应用，回执里列出来，重启后才生效；
+- 要重启的字段（超时、缓存容量、定时器间隔、可选能力的开关）列在回执里，重启后才生效；
 - 文件有错误时不应用任何改动，回执和日志里给出出错的字段；
 - 环境变量优先于文件：设了同名环境变量的字段，改文件不算改动。
 
@@ -65,6 +65,30 @@
 日志 `feishu.config.reloaded`（`applied` 已生效、`restartRequired` 要重启的字段；改了会话模式时还有 `releasedSessions`、`busySessions`）、`feishu.config.reload_failed`（`error`）。
 
 运行中的命令（`/feishu policy`、`/feishu footer`、群开通审批、「始终批准」等）会把内存里的值写回对应字段。手改了这些字段要先 reload 再用命令，否则手改的内容会被覆盖。
+
+### 1.4 Pod 部署与旧配置迁移
+
+在 Pod 所在的 namespace 创建 Secret，例如 `pi-feishu-channel-credentials`，包含 `appId` 和 `appSecret` 两个键。在 pi 容器的配置中引用它们。
+
+```yaml
+env:
+  - name: FEISHU_APP_ID
+    valueFrom:
+      secretKeyRef:
+        name: pi-feishu-channel-credentials
+        key: appId
+  - name: FEISHU_APP_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: pi-feishu-channel-credentials
+        key: appSecret
+```
+
+把 `<home>/feishu-channel/` 放在 pi 容器可写的持久卷上，保留现有 `config.json`、会话和队列等状态。首次部署可从 `config.example.json` 初始化 `config.json`，后续启动沿用卷里的文件。完整配置通过 Secret 或 ConfigMap 投影挂载时是只读的，飞书命令需要在可写目录里原子替换 `config.json`。
+
+迁移时先配置 Secret 和两个环境变量，确认新 Pod 连上飞书后，从卷里的 `config.json` 删除 `appId`、`appSecret`，保留其余字段。注入两个变量后，运行时命令写回配置时也会清理这两个旧字段。两个变量都未设置的旧部署仍可读取原文件凭据。
+
+更新 Secret 后重建 Pod，使新容器读到更新后的变量。运行配置按 §1.3 热加载或由管理员命令直接修改。
 
 ## 2. 一条消息走到哪了
 

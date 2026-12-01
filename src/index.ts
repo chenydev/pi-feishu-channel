@@ -226,12 +226,8 @@ export default function feishuBridgeExtension(pi: ExtensionAPI, deps: BridgeDeps
 			status.setUi("bridge", "飞书桥未启动（/feishu:start 手动启动）");
 			return;
 		}
-		if (!rt.config.appId || !rt.config.appSecret) {
-			log.warn("FEISHU_APP_ID/SECRET 未配置，桥未启动。请配置后运行 /feishu:start。");
-			return;
-		}
-		handleSigterm();
-		await lifecycle.start();
+		if (rt.config.appId && rt.config.appSecret) handleSigterm();
+		if (await lifecycle.start() !== "started") return;
 		// 网关重启恢复：重发上次中断的未完成消息（hermes resume_pending）
 		const recovered = await rt.convManager?.recoverPending() ?? 0;
 		if (recovered > 0) log.warn("bridge recovered pending messages", { count: recovered });

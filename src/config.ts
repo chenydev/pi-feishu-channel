@@ -1,5 +1,5 @@
 /**
- * 配置加载：env 优先，config.json 持久化合并（写回保留 groupPolicyByChat 等运行时改动）。
+ * 应用凭据由 env 提供，运行配置从 config.json 加载并按字段写回。
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -183,6 +183,13 @@ export function formatTimeInZone(timestamp: number, timeZone?: string): string {
 	}
 }
 
+/** 两个变量都未设置时才允许读旧文件凭据。只设置一个时也按 env 整组读取。 */
+function envAppCredentials(env: NodeJS.ProcessEnv): Pick<BridgeConfig, "appId" | "appSecret"> | undefined {
+	const { FEISHU_APP_ID, FEISHU_APP_SECRET } = env;
+	if (FEISHU_APP_ID === undefined && FEISHU_APP_SECRET === undefined) return undefined;
+	return { appId: FEISHU_APP_ID ?? "", appSecret: FEISHU_APP_SECRET ?? "" };
+}
+
 /**
  * 合并顺序：默认值 < config.json < env。
  * env 键：FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_DOMAIN / FEISHU_GROUP_POLICY /
@@ -195,6 +202,11 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 		try { chmodSync(paths.configFile, 0o600); } catch { /* 只读文件系统仍由后续读取决定是否可用 */ }
 	}
 	const fileCfg = loadJson<Partial<BridgeConfig>>(paths.configFile) ?? {};
+	const credentials = envAppCredentials(env);
+	if (credentials) {
+		delete fileCfg.appId;
+		delete fileCfg.appSecret;
+	}
 	// 先按 schema 校验整份文件：类型或取值不对就报出完整字段路径，不带着错配置启动
 	validateFileConfig(fileCfg);
 	const envMode = approvalModeEnv(env);
@@ -204,6 +216,7 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 	const merged: BridgeConfig = {
 		...DEFAULT_CONFIG,
 		...fileCfg,
+		...credentials,
 		// 时区要显式解析：env 的 FEISHU_TIMEZONE 优先于配置文件，跨层兜底到容器 TZ。
 		timezone: resolveTimezone(fileCfg, env),
 		// 旧版配置可能只保存 enabled/textWindowMs；逐字段合并以继承新增字段的默认上限。
@@ -280,8 +293,6 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 	}
 
 	// ---- env 覆盖 ----
-	if (env.FEISHU_APP_ID) merged.appId = env.FEISHU_APP_ID;
-	if (env.FEISHU_APP_SECRET) merged.appSecret = env.FEISHU_APP_SECRET;
 	if (env.FEISHU_DOMAIN === "feishu" || env.FEISHU_DOMAIN === "lark") merged.domain = env.FEISHU_DOMAIN;
 	if (env.FEISHU_GROUP_POLICY) {
 		merged.groupPolicy = requireGroupPolicy(env.FEISHU_GROUP_POLICY, "FEISHU_GROUP_POLICY");
@@ -342,7 +353,7 @@ export function resolveFooterEnabled(cfg: BridgeConfig, chatId: string): { enabl
 }
 
 /**
- * 保存配置到 config.json（保留 groupPolicyByChat 等运行时字段）。
+ * 旧版整份配置保存接口。运行时命令用 saveConfigFields 按字段写回。
  * 失败静默（只读文件系统不阻塞启动）。
  */
 export function saveConfig(homeDir: string, cfg: BridgeConfig, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -359,18 +370,23 @@ export function saveConfig(homeDir: string, cfg: BridgeConfig, env: NodeJS.Proce
 
 /**
  * 只把指定字段（点分路径，如 `groupPolicyByChat`、`approval.autoApprove`）写回 config.json，
- * 其余内容保持文件原样。
+ * 其余运行配置保持文件原样。Pod 凭据就绪后，写回时清理旧的文件凭据。
  *
  * 为什么不整份写：运行时配置里有补齐的默认值、启动时从开放平台查到的 implicitAdmins、env 覆盖的值。
  * 整份写回会把默认值"冻结"进文件（以后代码里改默认值不再生效），一次 `/feishu footer off` 就够了。
  */
-export function saveConfigFields(homeDir: string, cfg: BridgeConfig, fields: readonly string[]): boolean {
+export function saveConfigFields(homeDir: string, cfg: BridgeConfig, fields: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
 	try {
 		const paths = resolvePaths(homeDir);
 		mkdirSync(dirname(paths.configFile), { recursive: true });
 		const out = (loadJson<Record<string, unknown>>(paths.configFile) ?? {}) as Record<string, unknown>;
+		if (env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
+			delete out.appId;
+			delete out.appSecret;
+		}
 		for (const field of fields) {
 			const parts = field.split(".");
+			if (parts[0] === "appId" || parts[0] === "appSecret") continue;
 			let source: unknown = cfg;
 			for (const part of parts) source = (source as Record<string, unknown> | undefined)?.[part];
 			let target = out;
@@ -391,8 +407,7 @@ export function saveConfigFields(homeDir: string, cfg: BridgeConfig, fields: rea
 }
 
 /**
- * 凭据由 env 提供时不回写：保留文件里原有的值，文件里没有就不写。
- * 否则群里改一次策略，env 里的 appSecret 就落进 config.json，而这个文件常被纳入版本管理。
+ * 兼容旧版整份保存接口。env 生效时，文件凭据沿用原值。
  */
 function withoutEnvCredentials(cfg: BridgeConfig, fileCfg: Partial<BridgeConfig>, env: NodeJS.ProcessEnv): Partial<BridgeConfig> {
 	const out: Partial<BridgeConfig> = { ...cfg };
@@ -400,10 +415,11 @@ function withoutEnvCredentials(cfg: BridgeConfig, fileCfg: Partial<BridgeConfig>
 	delete out.implicitAdmins;
 	delete out.appOwnerId;
 	delete out.appAdminIds;
-	for (const [key, envKey] of [["appId", "FEISHU_APP_ID"], ["appSecret", "FEISHU_APP_SECRET"]] as const) {
-		if (!env[envKey]) continue;
-		if (fileCfg[key] === undefined) delete out[key];
-		else out[key] = fileCfg[key];
+	if (envAppCredentials(env)) {
+		for (const key of ["appId", "appSecret"] as const) {
+			if (fileCfg[key] === undefined) delete out[key];
+			else out[key] = fileCfg[key];
+		}
 	}
 	return out;
 }

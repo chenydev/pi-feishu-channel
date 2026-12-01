@@ -112,6 +112,12 @@ export class BridgeLifecycle {
 	private async startUnlocked(): Promise<string> {
 		const { rt, log, status, features } = this.deps;
 		if (rt.started) return "already";
+		if (!rt.config.appId || !rt.config.appSecret) {
+			const message = "缺少飞书应用凭据，请同时设置 FEISHU_APP_ID 和 FEISHU_APP_SECRET";
+			log.warn(message);
+			status.setUi("bridge", message);
+			return `启动失败：${message}`;
+		}
 		try {
 			rt.appLock = AppLock.acquire(resolveAppLockFile(rt.homeDir, rt.config.appId), rt.config.appId);
 		} catch (error) {

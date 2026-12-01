@@ -44,6 +44,7 @@
 
 ### 准入与运维
 
+- Pod 通过 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET` 成对加载 Secret 凭据，运行配置保存在可写的 `config.json`。两个变量都未设置时兼容旧文件凭据。环境凭据齐全时，运行时命令写回配置会清理旧凭据字段。迁移步骤见 [Pod 部署与旧配置迁移](docs/operations.md#14-pod-部署与旧配置迁移)。
 - 修复：开了 `rateLimit.perUserPerMinute` 后，被限流的人发 `/stop`、`/new` 也被静默丢弃，没法停下失控的任务。
   现在桥命令不计数也不拦；不是桥命令的 `/skill:xxx`、`!<命令>` 照常计数。
 - 修复：长回答导出附件（`exports/reply-*.md`）的回收挂在会话归档上，而归档默认关闭
