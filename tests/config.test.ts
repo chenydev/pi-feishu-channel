@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadConfig, saveConfig, resolvePaths, resolveTimezone, formatTimeInZone } from "../src/config.js";
+import { loadConfig, saveConfig, saveConfigFields, resolvePaths, resolveTimezone, formatTimeInZone } from "../src/config.js";
 import { DEFAULT_CONFIG } from "../src/types.js";
 
 function withConfigFile(value: unknown, run: (home: string) => void): void {
@@ -184,6 +184,63 @@ test("进度档位：env 覆盖优先于文件", () => {
 	});
 });
 
+const fileCredentials = { appId: "cli_file", appSecret: "file-secret" };
+const envCredentials = { FEISHU_APP_ID: "cli_env", FEISHU_APP_SECRET: "env-secret" };
+const incompleteCredentialEnvs = [
+	{ FEISHU_APP_ID: envCredentials.FEISHU_APP_ID },
+	{ FEISHU_APP_SECRET: envCredentials.FEISHU_APP_SECRET },
+	{ ...envCredentials, FEISHU_APP_SECRET: "" },
+	{ ...envCredentials, FEISHU_APP_ID: "" },
+	{ FEISHU_APP_ID: "" },
+];
+
+test("应用凭据：两个 env 齐全时整组覆盖文件凭据", () => {
+	withConfigFile(fileCredentials, (home) => {
+		const { appId, appSecret } = loadConfig(home, envCredentials);
+		assert.equal(appId, envCredentials.FEISHU_APP_ID, "Pod 注入的 App ID 优先于旧文件");
+		assert.equal(appSecret, envCredentials.FEISHU_APP_SECRET, "Pod 注入的 App Secret 与 App ID 同源");
+	});
+});
+
+test("应用凭据：两个 env 都未设置时读取旧文件", () => {
+	withConfigFile(fileCredentials, (home) => {
+		const { appId, appSecret } = loadConfig(home, {});
+		assert.deepEqual({ appId, appSecret }, fileCredentials, "旧部署可以沿用原文件凭据启动");
+	});
+});
+
+test("应用凭据：env 缺项或为空时只使用 env", () => {
+	withConfigFile(fileCredentials, (home) => {
+		for (const env of incompleteCredentialEnvs) {
+			const { appId, appSecret } = loadConfig(home, env);
+			assert.equal(appId, env.FEISHU_APP_ID ?? "", "选择 env 来源后，缺失的 App ID 仍为空");
+			assert.equal(appSecret, env.FEISHU_APP_SECRET ?? "", "选择 env 来源后，缺失的 App Secret 仍为空");
+		}
+	});
+});
+
+test("应用凭据：env 齐全时，配置写回清理旧凭据并保留其余字段", () => {
+	withConfigFile({ ...fileCredentials, allowChats: ["oc_a"], groupPolicy: "mention" }, (home) => {
+		const cfg = loadConfig(home, envCredentials);
+		cfg.groupPolicy = "open";
+		assert.ok(saveConfigFields(home, cfg, ["groupPolicy"], envCredentials), "管理员可写回策略");
+		const saved = JSON.parse(readFileSync(resolvePaths(home).configFile, "utf8"));
+		assert.deepEqual(saved, { allowChats: ["oc_a"], groupPolicy: "open" }, "写回清理凭据字段并保留现有准入名单");
+	});
+});
+
+test("应用凭据：env 缺项或为空时，配置写回保留旧凭据", () => {
+	for (const env of incompleteCredentialEnvs) {
+		withConfigFile({ ...fileCredentials, groupPolicy: "mention" }, (home) => {
+			const cfg = loadConfig(home, env);
+			cfg.groupPolicy = "open";
+			assert.ok(saveConfigFields(home, cfg, ["groupPolicy"], env), "本地配置命令仍能写回策略");
+			const saved = JSON.parse(readFileSync(resolvePaths(home).configFile, "utf8"));
+			assert.deepEqual(saved, { ...fileCredentials, groupPolicy: "open" }, "保留旧凭据以便撤回不完整的 env 注入");
+		});
+	}
+});
+
 test("config：saveConfig 不把 env 提供的凭据写回文件", () => {
 	const env = { FEISHU_APP_ID: "cli_env", FEISHU_APP_SECRET: "env-secret" };
 	withConfigFile({ groupPolicy: "mention" }, (home) => {
@@ -215,8 +272,7 @@ test("config：env 覆盖凭据时保存保留文件原值；没有 env 时照�
 	});
 });
 
-test("配置写回：saveConfigFields 只写指定字段，不把默认值与 implicitAdmins 冻结进文件", async () => {
-	const { saveConfigFields } = await import("../src/config.js");
+test("配置写回：saveConfigFields 只写指定字段，不把默认值与 implicitAdmins 冻结进文件", () => {
 	withConfigFile({ groupPolicy: "mention", customNote: "keep-me" }, (home) => {
 		const cfg = loadConfig(home, {});
 		cfg.implicitAdmins = ["ou_owner"];
