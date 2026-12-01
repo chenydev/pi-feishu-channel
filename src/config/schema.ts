@@ -22,6 +22,8 @@ export interface FieldMeta {
 	description: string;
 	default?: string;
 	env?: string;
+	/** 独立注入的应用凭据。仅兼容从旧版文件读取。 */
+	credential?: boolean;
 	/** 启动时查询得到、不需要手写的字段。 */
 	runtime?: boolean;
 }
@@ -50,8 +52,8 @@ const groupRule = z.object({
 }).partial();
 
 export const fileConfigSchema = z.object({
-	appId: m(str, "飞书应用的 App ID（`cli_` 开头）。必填", { env: "FEISHU_APP_ID" }),
-	appSecret: m(str, "飞书应用的 App Secret。必填；建议用环境变量提供，不要写进文件", { env: "FEISHU_APP_SECRET" }),
+	appId: m(str, "飞书应用的 App ID（`cli_` 开头）", { env: "FEISHU_APP_ID", credential: true }),
+	appSecret: m(str, "飞书应用的 App Secret", { env: "FEISHU_APP_SECRET", credential: true }),
 	domain: m(choice(["feishu", "lark"], "域名"), "`feishu`（飞书）或 `lark`（Lark 国际版）", { env: "FEISHU_DOMAIN" }),
 	botOpenId: m(str, "机器人自己的 open_id。启动时从开放平台查询并覆盖，不用填", { runtime: true }),
 	botUserId: m(str, "机器人自己的 user_id。启动时查询，不用填", { runtime: true }),

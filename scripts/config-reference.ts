@@ -125,13 +125,16 @@ export function effectiveDefaults(): unknown {
 export function renderConfigReference(): string {
 	const defaults = effectiveDefaults();
 	const shape = fileConfigSchema.shape as Record<string, z.ZodType>;
+	const credentials: Row[] = [];
 	const topLevel: Row[] = [];
 	const runtime: Row[] = [];
 	const sections: string[] = [];
 	for (const [key, schema] of Object.entries(shape)) {
 		const meta = metaOf(schema);
 		const inner = unwrap(schema);
-		if (meta?.runtime) {
+		if (meta?.credential) {
+			credentials.push(...rowsOf({ [key]: schema }, [], defaults, false));
+		} else if (meta?.runtime) {
 			runtime.push(...rowsOf({ [key]: schema }, [], defaults, false));
 		} else if (inner instanceof z.ZodObject) {
 			sections.push(`## \`${key}\`：${meta?.description}\n\n${table(rowsOf(inner.shape as Record<string, z.ZodType>, [key], defaults, true))}`);
@@ -153,13 +156,20 @@ export function renderConfigReference(): string {
 **自动启动开关不在配置文件里**：只有设了环境变量 \`FEISHU_CHANNEL_ENABLED=1\` 且以 \`pi --mode rpc\` 启动的进程才自动连飞书（默认关闭）。
 配置文件是本机所有 pi 进程共用的，区分不了哪个进程该连，所以用环境变量。其余进程可以用 \`/feishu:start\` 手动启动。
 
-- **全部字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
+- **文件里的字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
 - **环境变量优先于配置文件**：设置了表中的环境变量时，以环境变量为准（注意 shell 里残留的同名变量会静默覆盖配置文件）。
 - **启动时校验**：类型或取值不对时拒绝启动，并一次列出全部问题，例如 \`配置无效：config.progress.mode：进度档位「quiet」无效（可选 off/new/all/verbose）\`。
 - **改了以后**：「改后」列是「热加载」的字段，管理员发 \`/feishu config reload\` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的字段要重启进程，reload 不会应用它们，只在回执里列出来。归类在 \`src/config/reload.ts\`。
 - **拼错的字段不会报错**，但 \`/feishu doctor\` 的 \`config_fields\` 项会列出来。
 - 以 \`_\` 或 \`$\` 开头的键当注释用（如 \`"_comment"\`），不校验。
 - 时长字段的单位都是毫秒。
+
+## 应用凭据
+
+启动桥需要同时设置下面两个环境变量。Pod 从 Secret 注入，\`config.json\` 使用可写卷以保留运行中的修改。见 [Pod 部署与旧配置迁移](operations.md#14-pod-部署与旧配置迁移)。
+只有两个变量都未设置时才兼容读取旧文件中的 \`appId\` 和 \`appSecret\`。更新 Secret 后需重建 Pod。
+
+${table(credentials)}
 
 ## 顶层字段
 

@@ -8,7 +8,7 @@
 **自动启动开关不在配置文件里**：只有设了环境变量 `FEISHU_CHANNEL_ENABLED=1` 且以 `pi --mode rpc` 启动的进程才自动连飞书（默认关闭）。
 配置文件是本机所有 pi 进程共用的，区分不了哪个进程该连，所以用环境变量。其余进程可以用 `/feishu:start` 手动启动。
 
-- **全部字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
+- **文件里的字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
 - **环境变量优先于配置文件**：设置了表中的环境变量时，以环境变量为准（注意 shell 里残留的同名变量会静默覆盖配置文件）。
 - **启动时校验**：类型或取值不对时拒绝启动，并一次列出全部问题，例如 `配置无效：config.progress.mode：进度档位「quiet」无效（可选 off/new/all/verbose）`。
 - **改了以后**：「改后」列是「热加载」的字段，管理员发 `/feishu config reload` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的字段要重启进程，reload 不会应用它们，只在回执里列出来。归类在 `src/config/reload.ts`。
@@ -16,12 +16,20 @@
 - 以 `_` 或 `$` 开头的键当注释用（如 `"_comment"`），不校验。
 - 时长字段的单位都是毫秒。
 
+## 应用凭据
+
+启动桥需要同时设置下面两个环境变量。Pod 从 Secret 注入，`config.json` 使用可写卷以保留运行中的修改。见 [Pod 部署与旧配置迁移](operations.md#14-pod-部署与旧配置迁移)。
+只有两个变量都未设置时才兼容读取旧文件中的 `appId` 和 `appSecret`。更新 Secret 后需重建 Pod。
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
+| `appId` | string | `""` | `FEISHU_APP_ID` | 重启 | 飞书应用的 App ID（`cli_` 开头） |
+| `appSecret` | string | `""` | `FEISHU_APP_SECRET` | 重启 | 飞书应用的 App Secret |
+
 ## 顶层字段
 
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
-| `appId` | string | `""` | `FEISHU_APP_ID` | 重启 | 飞书应用的 App ID（`cli_` 开头）。必填 |
-| `appSecret` | string | `""` | `FEISHU_APP_SECRET` | 重启 | 飞书应用的 App Secret。必填；建议用环境变量提供，不要写进文件 |
 | `domain` | "feishu" \| "lark" | `"feishu"` | `FEISHU_DOMAIN` | 重启 | `feishu`（飞书）或 `lark`（Lark 国际版） |
 | `timezone` | string | `"Asia/Shanghai"` | `FEISHU_TIMEZONE` | 重启 | 面向用户显示时间用的时区（IANA 名，如 `Asia/Shanghai`）。优先级：环境变量 > 本字段 > 容器的 `TZ` > `Asia/Shanghai`；无效值会被跳过，不会导致启动失败 |
 | `groupPolicy` | "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" | `"mention"` | `FEISHU_GROUP_POLICY` | 热加载 | 群聊的默认触发策略：`mention` @ 机器人才响应；`open` 所有消息都响应；`disabled` 不响应群消息；`allowlist` / `blacklist` 按群规则里的名单；`admin_only` 只响应管理员 |

@@ -22,10 +22,10 @@ description: pi-feishu-channel（pi 的飞书 / Lark 通道扩展）的配置与
 
 ## 1. 改配置
 
-- 编辑 `<home>/feishu-channel/config.json` 后，管理员在飞书发 **`/feishu config reload`**：能热加载的字段立即生效；回执里「要重启才生效」的字段（应用凭据、超时、缓存容量、定时器间隔、可选能力开关）要重启进程。每个字段归哪类看 [configuration.md](../../docs/configuration.md) 的「改后」列。详见 [operations.md](../../docs/operations.md) §1.3。
+- 编辑 `<home>/feishu-channel/config.json` 后，管理员在飞书发 **`/feishu config reload`**。能热加载的字段立即生效，回执会列出需要重启的字段。每个字段的生效方式见 [configuration.md](../../docs/configuration.md) 的「改后」列。
 - 启动时校验：类型或取值错误会拒绝启动，并一次列出全部问题；**拼错的字段不报错**，用 `/feishu doctor` 的 `config_fields` 项检查。
 - **环境变量优先于配置文件**。改了文件不生效时，先查是不是有同名环境变量（如 `FEISHU_GROUP_POLICY`、`FEISHU_ALLOW_CHATS`）在覆盖。
-- 凭据（`appId` / `appSecret`）建议走环境变量 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`，不要写进文件，也**不要在回复或日志里输出 secret**。
+- Pod 从 Secret 注入 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。更新 Secret 后重建 Pod，运行配置保存在可写卷。回复和日志里的凭据值使用占位符。迁移步骤见 [operations.md](../../docs/operations.md#14-pod-部署与旧配置迁移)。
 - 运行中的进程会把部分字段写回文件：`/feishu policy`、`/feishu footer`、群开通审批（`allowChats`）、「始终批准」（`approval.autoApprove`）等。
   进程会用内存里的值覆盖这些字段，所以**手改同名字段后要立即 `/feishu config reload`**，别和运行中的命令交叉修改。
 - 能用飞书命令改的优先用命令（即时生效，自动写回）：`/feishu policy <策略>`、`/feishu footer on|off|reset [-g]`（页脚默认关）、`/feishu approvals <模式> -g`、`/feishu prompt set <内容>`、`/feishu budget <美元>|off`、`/feishu always revoke <规则名>`、`/workspace add <别名> <绝对路径>` / `rm <别名>` / `default <别名>|reset`（工作区，不用重启）、`/feishu config reload`（手改文件后重新读取）。多数只有管理员能用。
