@@ -187,6 +187,9 @@ test("进度档位：env 覆盖优先于文件", () => {
 const fileCredentials = { appId: "cli_file", appSecret: "file-secret" };
 const envCredentials = { FEISHU_APP_ID: "cli_env", FEISHU_APP_SECRET: "env-secret" };
 const incompleteCredentialEnvs = [
+	{ ...envCredentials, FEISHU_APP_ID: " \t" },
+	{ ...envCredentials, FEISHU_APP_SECRET: "\n " },
+	{ FEISHU_APP_ID: " ", FEISHU_APP_SECRET: " " },
 	{ FEISHU_APP_ID: envCredentials.FEISHU_APP_ID },
 	{ FEISHU_APP_SECRET: envCredentials.FEISHU_APP_SECRET },
 	{ ...envCredentials, FEISHU_APP_SECRET: "" },
@@ -213,8 +216,8 @@ test("应用凭据：env 缺项或为空时只使用 env", () => {
 	withConfigFile(fileCredentials, (home) => {
 		for (const env of incompleteCredentialEnvs) {
 			const { appId, appSecret } = loadConfig(home, env);
-			assert.equal(appId, env.FEISHU_APP_ID ?? "", "选择 env 来源后，缺失的 App ID 仍为空");
-			assert.equal(appSecret, env.FEISHU_APP_SECRET ?? "", "选择 env 来源后，缺失的 App Secret 仍为空");
+			assert.equal(appId, env.FEISHU_APP_ID?.trim() ?? "", "选择 env 来源后，缺失的 App ID 仍为空");
+			assert.equal(appSecret, env.FEISHU_APP_SECRET?.trim() ?? "", "选择 env 来源后，缺失的 App Secret 仍为空");
 		}
 	});
 });

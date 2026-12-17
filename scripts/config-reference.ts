@@ -167,7 +167,7 @@ export function renderConfigReference(): string {
 ## 应用凭据
 
 启动桥需要同时设置下面两个环境变量。Pod 从 Secret 注入，\`config.json\` 使用可写卷以保留运行中的修改。见 [Pod 部署与旧配置迁移](operations.md#14-pod-部署与旧配置迁移)。
-只有两个变量都未设置时才兼容读取旧文件中的 \`appId\` 和 \`appSecret\`。更新 Secret 后需重建 Pod。
+两个变量都会去除首尾空白。任一项为空时，桥无法启动，配置写回会保留旧凭据。只有两个变量都未设置时才兼容读取旧文件中的 \`appId\` 和 \`appSecret\`。更新 Secret 后需重建 Pod。
 
 ${table(credentials)}
 

@@ -187,7 +187,7 @@ export function formatTimeInZone(timestamp: number, timeZone?: string): string {
 function envAppCredentials(env: NodeJS.ProcessEnv): Pick<BridgeConfig, "appId" | "appSecret"> | undefined {
 	const { FEISHU_APP_ID, FEISHU_APP_SECRET } = env;
 	if (FEISHU_APP_ID === undefined && FEISHU_APP_SECRET === undefined) return undefined;
-	return { appId: FEISHU_APP_ID ?? "", appSecret: FEISHU_APP_SECRET ?? "" };
+	return { appId: FEISHU_APP_ID?.trim() ?? "", appSecret: FEISHU_APP_SECRET?.trim() ?? "" };
 }
 
 /**
@@ -380,7 +380,8 @@ export function saveConfigFields(homeDir: string, cfg: BridgeConfig, fields: rea
 		const paths = resolvePaths(homeDir);
 		mkdirSync(dirname(paths.configFile), { recursive: true });
 		const out = (loadJson<Record<string, unknown>>(paths.configFile) ?? {}) as Record<string, unknown>;
-		if (env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
+		const credentials = envAppCredentials(env);
+		if (credentials?.appId && credentials.appSecret) {
 			delete out.appId;
 			delete out.appSecret;
 		}
