@@ -33,7 +33,7 @@ export const RELOAD_RULES: { [K in keyof FileConfig]-?: Rule<FileConfig[K]> } = 
 	botOpenId: "runtime",
 	botUserId: "runtime",
 	botName: "runtime",
-	// 用量账本启动时按时区建
+	// 用量记录启动时按时区建
 	timezone: "restart",
 	// 准入：每条消息按当前配置判定
 	groupPolicy: "live",

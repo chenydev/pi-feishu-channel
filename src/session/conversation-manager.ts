@@ -2,12 +2,10 @@
  * 会话管理器：Map<conversationKey, BridgeSession>，每 chat 独立 session/queue/activeRun。
  * 按会话隔离的思路参考 pi-remote-feishu 的 ConversationRouter。
  */
-import { join } from "node:path";
-import { existsSync } from "node:fs";
 import { EXTERNAL_CHAT_PREFIX, type FeishuInboundMessage, type ReloadSummary } from "../types.js";
 import { buildConversationKey } from "./conversation-key.js";
 import { PendingStore } from "./pending-store.js";
-import { ConversationStore, type ConversationPointer } from "./conversation-store.js";
+import { ConversationStore } from "./conversation-store.js";
 import type { IntakeLedger } from "../inbound/pipeline.js";
 import type { ResolvedTurnResources } from "../inbound/resource-resolver.js";
 import { sanitizeCommand } from "../outbound/progress-render.js";
@@ -27,6 +25,17 @@ import { createHistoryOps, type HistoryOps } from "./history-ops.js";
 import { createNoticeSender, queuedNoticeText } from "./notices.js";
 import { clarificationAnswerText, lateAnswerNote } from "../interaction/clarification-store.js";
 import { progressReportOf, queueSnapshotOf, queueStatsOf, schedulerSnapshotOf, usageSnapshotOf } from "./session-views.js";
+import {
+	cancelMessageInSessions,
+	formatReloadSummary,
+	reclaimIdleSessions,
+	recoverPendingMessages,
+	releaseChatSessions,
+	replyTargetOf,
+	resetConversationSession,
+	resolveSessionFile,
+	shutdownAllSessions,
+} from "./session-lifecycle.js";
 import { SessionScheduler } from "./scheduler.js";
 import { ConversationCommands } from "./conversation-commands.js";
 import { sessionUsageStats } from "./model-utils.js";
@@ -39,33 +48,6 @@ import { MAX_QUEUE, type BridgeSession, type ConversationManagerDeps, type LongR
 export type {
 	BridgeSession, ConversationManagerDeps, LongReplyInput, QueuedMessage, ResetOutcome, RunRetireReason,
 };
-
-/**
- * 决定会话文件 —— 有持久指针则用它；否则用确定性路径并写入 generation=1。
- * 首次采用确定性路径时写指针失败只记日志：不得因此指向其他会话。
- */
-function resolveSessionFile(
-	sessionDir: string,
-	key: string,
-	inMemorySuffix: string | undefined,
-	pointer: ConversationPointer | undefined,
-	store: ConversationStore | undefined,
-	log?: (level: "debug" | "info" | "warn" | "error", msg: string, meta?: unknown) => void,
-): string {
-	if (pointer) return pointer.sessionFile;
-	const sessionFile = join(sessionDir, `${key.replace(/[^a-zA-Z0-9_-]/g, "_")}${inMemorySuffix ?? ""}.jsonl`);
-	if (store) {
-		try {
-			store.set({ conversationKey: key, sessionFile, generation: 1 });
-		} catch (error) {
-			log?.("error", "feishu.conv.pointer_init_failed", {
-				conversationKey: key,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
-	return sessionFile;
-}
 
 export class ConversationManager {
 	private sessions = new SessionTable<BridgeSession>();
@@ -108,7 +90,7 @@ export class ConversationManager {
 	private sweepTimer?: ReturnType<typeof setInterval>;
 	private shuttingDown = false;
 	private readonly shutdownTimeoutMs: number;
-	/** 已发过的预算提醒（chatId:date:state）。 */
+	/** 已发过的预算提醒（chatId:date:limit:state；跨日自动清理）。 */
 	private readonly budgetNotices = new Set<string>();
 
 	private readonly notices: ReturnType<typeof createNoticeSender>;
@@ -227,53 +209,18 @@ export class ConversationManager {
 		this.progress.append(sess, toolName, args, toolCallId);
 	}
 
-	/** 优雅关闭：撤回所有进行中的进度消息与处理中表情（SIGTERM 调用）。 */
+	/** 优雅关闭：撤回所有进行中的进度消息与处理中表情（SIGTERM 调用，实现见 `session-lifecycle.ts`）。 */
 	async shutdown(): Promise<void> {
 		this.shuttingDown = true;
-		this.scheduler.clearWaiting();
-		const tasks: Promise<unknown>[] = [];
-		for (const [key, sess] of this.sessions) {
-			const st = this.progress.get(key);
-			if (st?.messageId && this.deps.recallMessage) {
-				const messageId = st.messageId;
-				st.messageId = undefined;
-				// 先 drain 再撤回，避免关闭期间还有迟到写入落到已撤回消息上。
-				tasks.push((async () => {
-					await this.progress.drain(messageId);
-					await this.deps.recallMessage!(messageId);
-				})().catch(() => false));
-			}
-			for (const item of sess.queue) {
-				if (item.emojiReactionId && this.deps.reactions) {
-					tasks.push(this.deps.reactions.remove(item.messageId, item.emojiReactionId).catch(() => false));
-				}
-			}
-			// 未开始的消息保留在 pending ledger，交给下次启动恢复；关闭期间不得继续消费。
-			sess.queue.length = 0;
-			const activeItem = this.activeItems.get(key);
-			if (activeItem?.emojiReactionId && this.deps.reactions) {
-				tasks.push(this.deps.reactions.remove(activeItem.messageId, activeItem.emojiReactionId).catch(() => false));
-				activeItem.emojiReactionId = undefined;
-			}
-			if (sess.agent) {
-				const agent = sess.agent;
-				sess.agent = undefined;
-				sess.sessionId = undefined;
-				tasks.push((async () => {
-					if (sess.activeRun) {
-						try { await agent.abort(); } catch { /* best effort */ }
-					}
-					try { await agent.dispose(); } catch { /* best effort */ }
-				})());
-			}
-		}
-		this.progress.clear();
-		await Promise.allSettled(tasks.map((task) => this.settleWithinShutdown(task)));
-		await Promise.allSettled(this.scheduler.runningPumps().map((task) => this.settleWithinShutdown(task)));
-	}
-
-	private async settleWithinShutdown(task: Promise<unknown>): Promise<void> {
-		await boundedWait(task, this.shutdownTimeoutMs);
+		await shutdownAllSessions({
+			sessions: this.sessions,
+			activeItems: this.activeItems,
+			progress: this.progress,
+			scheduler: this.scheduler,
+			recallMessage: this.deps.recallMessage,
+			reactions: this.deps.reactions,
+			shutdownTimeoutMs: this.shutdownTimeoutMs,
+		});
 	}
 
 	/**
@@ -282,49 +229,16 @@ export class ConversationManager {
 	 */
 	private static readonly MAX_AUTO_REPLAYS = 3;
 
-	/** 启动时恢复上次中断的未完成消息（hermes resume_pending）。 */
+	/** 启动时恢复上次中断的未完成消息（hermes resume_pending，实现见 `session-lifecycle.ts`）。 */
 	async recoverPending(): Promise<number> {
 		if (!this.pendingEnabled) return 0;
-		const entries = this.pendingStore?.recoverable() ?? [];
-		// 命令类消息（never）不会出现在这里：PendingStore.recoverable() 在待处理记录层已排除并清理。
-		for (const e of entries) {
-			const exhausted = e.replayPolicy !== "manual" && e.attempts > ConversationManager.MAX_AUTO_REPLAYS;
-			this.deps.log?.(exhausted ? "error" : "warn", exhausted ? "feishu.conv.recover_pending_exhausted" : "feishu.conv.recover_pending", {
-				chatId: e.message.chatId, messageId: e.message.messageId, attempts: e.attempts,
-			});
-			if (exhausted) {
-				const handled = await this.notify(
-					e.message.chatId,
-					`这条消息已经 ${e.attempts - 1} 次在启动恢复时中断（可能是它触发的任务让进程退出）。为避免反复重启，不再自动重跑；请确认现场后重新发送。`,
-					{ replyTo: replyTargetOf(e.message), threadId: e.message.threadId },
-					`${e.message.messageId}:recovery-exhausted`,
-					e.conversationKey,
-					"error",
-				);
-				if (handled) this.pendingStore?.ack(e.id);
-				continue;
-			}
-			if (e.replayPolicy === "manual") {
-				const handled = await this.notify(
-					e.message.chatId,
-					"上次任务在工具执行期间中断。为避免重复副作用，系统未自动重跑；请确认现场后重新发送任务。",
-					{ replyTo: replyTargetOf(e.message), threadId: e.message.threadId },
-					`${e.message.messageId}:recovery-manual`,
-					e.conversationKey,
-					"error",
-				);
-				// 同时让模型自己也知道"上次中断过" —— 对齐 hermes 的
-				// "Do NOT re-execute old tool calls"，避免它从历史里自行
-				// 推断并重试旧工具调用（用户看不到这条，它只进模型上下文）。
-				this.recoveryNotes.set(e.conversationKey,
-					"[系统提示：本会话上次在工具执行期间被中断。不要重新执行对话历史中未完成的工具调用；"
-					+ "如果用户要求继续，先确认当前实际状态再决定下一步。]");
-				if (handled) this.pendingStore?.ack(e.id);
-				continue;
-			}
-			await this.route({ ...e.message, raw: undefined }, { pendingClaimed: true, conversationKey: e.conversationKey });
-		}
-		return entries.length;
+		return recoverPendingMessages({
+			pendingStore: this.pendingStore,
+			recoveryNotes: this.recoveryNotes,
+			notify: (...args) => this.notify(...args),
+			route: (msg, options) => this.route(msg, options),
+			log: this.deps.log,
+		}, ConversationManager.MAX_AUTO_REPLAYS);
 	}
 
 	private clearPending(item: QueuedMessage): void {
@@ -396,7 +310,6 @@ export class ConversationManager {
 		};
 	}
 
-	/**
 	/** 常驻内存的条目数（status.json / 诊断用）：实时写入链 + 待处理记录。 */
 	cacheSizes(): { liveChains: number; pendingRecords: number } {
 		return { liveChains: this.liveChannel?.pendingWrites ?? 0, pendingRecords: this.pendingStore?.depth() ?? 0 };
@@ -686,30 +599,22 @@ export class ConversationManager {
 		this.sweepTimer = undefined;
 	}
 
-	/**
-	 * 回收空闲会话句柄（不删除 Pi 历史、pending 或 outbox）。
-	 * 可回收条件：无 active run、无排队/steer、无未决审批、不在初始化中，且空闲超 TTL。
-	 * 超过驻留上限时按 LRU 再回收一批（与 maxActiveSessions 的并发上限语义分开）。
-	 */
+	private reclaimHost() {
+		return {
+			sessions: this.sessions,
+			activeItems: this.activeItems,
+			idleTtlMs: this.idleTtlMs,
+			maxResidentSessions: this.maxResidentSessions,
+			liveChannel: this.liveChannel,
+			pendingApprovalCount: this.deps.pendingApprovalCount,
+			pendingClarificationCount: this.deps.pendingClarificationCount,
+			log: this.deps.log,
+		};
+	}
+
+	/** 回收空闲会话句柄（不删除 Pi 历史、pending 或 outbox，实现见 `session-lifecycle.ts`）。 */
 	async reclaimIdle(now: number = this.now()): Promise<number> {
-		let reclaimed = 0;
-		for (const [key, session] of [...this.sessions]) {
-			if (!this.canReclaim(key, session, now)) continue;
-			await this.retireSession(key, session);
-			reclaimed += 1;
-		}
-		// 驻留上限：仍超限则按最近活动时间升序回收（不触碰不可回收者）
-		if (this.sessions.size > this.maxResidentSessions) {
-			const candidates = [...this.sessions.entries()]
-				.filter(([key, session]) => this.canReclaim(key, session, Number.POSITIVE_INFINITY))
-				.sort((a, b) => (a[1].lastActivityAt ?? a[1].createdAt) - (b[1].lastActivityAt ?? b[1].createdAt));
-			for (const [key, session] of candidates) {
-				if (this.sessions.size <= this.maxResidentSessions) break;
-				await this.retireSession(key, session);
-				reclaimed += 1;
-			}
-		}
-		return reclaimed;
+		return reclaimIdleSessions(this.reclaimHost(), now);
 	}
 
 	/** 预算快照（status/doctor 展示限流冷却）。 */
@@ -732,58 +637,9 @@ export class ConversationManager {
 		return this.sessions.size;
 	}
 
-	private canReclaim(key: string, session: BridgeSession, now: number): boolean {
-		if (!this.isQuiet(key, session)) return false;
-		const idleSince = session.lastActivityAt ?? session.createdAt;
-		return now - idleSince >= this.idleTtlMs;
-	}
-
-	/** 没有在跑、排队、待审批的事，释放句柄不影响任何进行中的工作。 */
-	private isQuiet(key: string, session: BridgeSession): boolean {
-		if (session.activeRun || session.creatingAgent) return false;
-		if (session.queue.length > 0 || session.steered.length > 0) return false;
-		if (this.activeItems.has(key)) return false;
-		if ((this.deps.pendingApprovalCount?.(key) ?? 0) > 0) return false;
-		// 有提问在等作答：短时间内算忙（别把等待中的会话回收掉），超窗口后照常回收
-		return (this.deps.pendingClarificationCount?.(key) ?? 0) === 0;
-	}
-
-	/**
-	 * 会话模式变了的会话（群共享 `<chatId>` 和群里各人的 `<chatId>:u:*`）不等空闲超时，现在就释放句柄。
-	 *
-	 * 某人的个人会话 `/resume` 进群后，群指针和他的个人指针是同一个文件、同一个 session id；
-	 * 切换模式后旧句柄还驻留时，按 session id 转发的工具事件和审批会落到旧会话上。
-	 * 有工作在进行的不动，返回它们的键。私聊的键也是 `<chatId>`，释放空闲句柄对它无害（等同提前回收）。
-	 */
+	/** 会话模式变了的会话不等空闲超时，现在就释放句柄（实现见 `session-lifecycle.ts`）。 */
 	async releaseSessionsForChats(changed: (chatId: string) => boolean): Promise<{ released: string[]; busy: string[] }> {
-		const released: string[] = [];
-		const busy: string[] = [];
-		for (const [key, session] of [...this.sessions]) {
-			if (key !== session.chatId && !key.startsWith(`${session.chatId}:u:`)) continue;
-			if (!changed(session.chatId)) continue;
-			if (!this.isQuiet(key, session)) {
-				busy.push(key);
-				continue;
-			}
-			await this.retireSession(key, session);
-			released.push(key);
-		}
-		return { released, busy };
-	}
-
-	/** 回收单个会话句柄：先从索引移除，再（有界等待）dispose，失败只记日志。 */
-	private async retireSession(key: string, session: BridgeSession): Promise<void> {
-		this.sessions.delete(key);
-		this.liveChannel?.discard(key);
-		const agent = session.agent;
-		session.agent = undefined;
-		session.sessionId = undefined;
-		if (!agent) return;
-		await boundedWait(agent.dispose(), 3_000);
-		this.deps.log?.("info", "feishu.conv.session_reclaimed", {
-			conversationKey: key,
-			resident: this.sessions.size,
-		});
+		return releaseChatSessions(this.reclaimHost(), changed);
 	}
 
 	/**
@@ -878,65 +734,17 @@ export class ConversationManager {
 		}
 	}
 
-	/**
-	 * /new：切换到新会话：
-	 * - 有执行中/排队任务时默认拒绝（不静默丢弃队列），force 才取消；
-	 * - 先原子落盘新指针，再切运行态（避免“运行态已切、重启又回退到旧会话”）；
-	 * - 指针写失败则不切换并报错，不得静默继续用旧会话。
-	 */
+	/** `/new`：切换到新会话（实现见 `session-lifecycle.ts`）。 */
 	async resetConversation(msg: FeishuInboundMessage, options: { force?: boolean } = {}): Promise<ResetOutcome> {
-		const key = buildConversationKey(msg, this.deps.config);
-		const session = this.sessions.get(key);
-		const pending = (session?.queue.length ?? 0)
-			+ (session?.steered.length ?? 0)
-			+ (this.activeItems.has(key) ? 1 : 0);
-		if (pending > 0 && !options.force) return { status: "busy", pending };
-
-		const previous = this.conversationStore?.get(key);
-		const previousName = session?.agent?.sessionName?.();
-		const generation = (previous?.generation ?? 0) + 1;
-		const base = key.replace(/[^a-zA-Z0-9_-]/g, "_");
-		const sessionFile = join(this.deps.sessionDir, `${base}-${randomUUID()}.jsonl`);
-
-		// ① 先落盘新指针：失败则不切换（否则重启会回退到旧会话）。
-		if (this.conversationStore) {
-			try {
-				this.conversationStore.set({ conversationKey: key, sessionFile, generation });
-			} catch (error) {
-				this.deps.log?.("error", "feishu.conv.pointer_write_failed", {
-					conversationKey: key,
-					error: error instanceof Error ? error.message : String(error),
-				});
-				return { status: "error", reason: "会话指针写入失败" };
-			}
-		} else {
-			// 未配置持久指针时退化为进程内的后缀（重启后仍会回退，已由日志可见）。
-			this.nextSessionSuffix.set(key, `-${randomUUID()}`);
-		}
-
-		// ② force 路径：取消执行/排队中的任务，并为每条落终态（从 ledger 移除）。
-		const cancelled = [...(session?.queue ?? []), ...(session?.steered ?? [])];
-		if (session) {
-			session.queue.length = 0;
-			session.steered.length = 0;
-		}
-		for (const item of cancelled) this.clearPending(item);
-
-		// ③ 切运行态。
-		this.sessions.delete(key);
-		this.liveChannel?.discard(key);
-		if (session?.agent) {
-			if (session.activeRun) { try { await session.agent.abort(); } catch { /* best effort */ } }
-			try { await session.agent.dispose(); } catch { /* best effort */ }
-			session.agent = undefined;
-		}
-		// ④ 会话重置后旧审批卡一律失效（不携带 runId → 按会话全量撤销）。
-		this.deps.onApprovalInvalidate?.({ conversationKey: key, reason: "reset" });
-		return {
-			status: "reset", generation, cancelled: cancelled.length,
-			...(previousName ? { previousName } : {}),
-			hadPrevious: Boolean(previous && this.conversationStore && existsSync(previous.sessionFile)),
-		};
+		return resetConversationSession({
+			deps: this.deps,
+			sessions: this.sessions,
+			activeItems: this.activeItems,
+			conversationStore: this.conversationStore,
+			nextSessionSuffix: this.nextSessionSuffix,
+			liveChannel: this.liveChannel,
+			clearPending: (item) => this.clearPending(item),
+		}, msg, options);
 	}
 
 	async stopConversation(msg: FeishuInboundMessage): Promise<boolean> {
@@ -1140,36 +948,19 @@ export class ConversationManager {
 
 	// ------------------------------------------------------------ 撤回取消 ----
 
-	/**
-	 * 用户撤回消息 → 取消对应任务。排队中的直接移除；正在执行的只 abort 本轮（同 /stop），
-	 * 不影响后面的任务；已经注入当前任务的无法单独撤回；已完成的不处理。
-	 */
+	/** 用户撤回消息 → 取消对应任务（实现见 `session-lifecycle.ts`）。 */
 	async cancelByMessageId(messageId: string): Promise<{
 		status: "none" | "dequeued" | "aborted" | "steered";
 		chatId?: string; threadId?: string; conversationKey?: string; sideEffects?: boolean;
 	}> {
-		const matches = (item: QueuedMessage) => item.messageId === messageId || (item.sourceMessageIds?.includes(messageId) ?? false);
-		for (const sess of this.sessions.values()) {
-			const base = { chatId: sess.chatId, threadId: sess.threadId, conversationKey: sess.conversationKey };
-			const index = sess.queue.findIndex(matches);
-			if (index >= 0) {
-				const [item] = sess.queue.splice(index, 1);
-				this.clearPending(item);
-				await this.removeProcessingReaction(sess, item);
-				this.deps.log?.("info", "feishu.conv.recall_dequeued", { messageId, conversationKey: sess.conversationKey });
-				return { status: "dequeued", ...base };
-			}
-			const active = this.activeItems.get(sess.conversationKey);
-			if (active && matches(active) && sess.agent && sess.activeRun) {
-				const sideEffects = (this.progress.get(sess.conversationKey)?.lines.length ?? 0) > 0;
-				sess.stopRequested = true;
-				try { await sess.agent.abort(); } catch { /* best effort */ }
-				this.deps.log?.("info", "feishu.conv.recall_aborted", { messageId, conversationKey: sess.conversationKey, sideEffects });
-				return { status: "aborted", ...base, sideEffects };
-			}
-			if (sess.steered.some(matches)) return { status: "steered", ...base };
-		}
-		return { status: "none" };
+		return cancelMessageInSessions({
+			sessions: this.sessions,
+			activeItems: this.activeItems,
+			progress: this.progress,
+			clearPending: (item) => this.clearPending(item),
+			removeProcessingReaction: (sess, item) => this.removeProcessingReaction(sess, item),
+			log: this.deps.log,
+		}, messageId);
 	}
 
 	// ------------------------------------------------------------ 直接执行 ----
@@ -1217,10 +1008,13 @@ export class ConversationManager {
 			input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
 			cost: metrics.hasCost ? metrics.cost : 0,
 		});
+		for (const existing of this.budgetNotices) {
+			if (!existing.includes(`:${record.date}:`)) this.budgetNotices.delete(existing);
+		}
 		const { spent, limit } = this.budgetStatus(item.chatId);
 		const state = budgetState(spent, limit);
 		if (state === "ok" || !limit) return;
-		const marker = `${item.chatId}:${record.date}:${state}`;
+		const marker = `${item.chatId}:${record.date}:${limit}:${state}`;
 		if (this.budgetNotices.has(marker)) return;
 		this.budgetNotices.add(marker);
 		const text = state === "exceeded"
@@ -1324,32 +1118,3 @@ export { sanitizeCommand };
 export { extractAssistantText, extractText, previewText, stripContextPrefix, stripInjectedPrompt } from "./text-utils.js";
 export { transcriptMarkdown } from "./history-ops.js";
 export { matchModels, modelLabel } from "./model-utils.js";
-
-/** 回复目标：合成消息按 replyTarget（null = 不挂回复）；真实消息就是它自己。 */
-function replyTargetOf(msg: Pick<FeishuInboundMessage, "messageId" | "replyTarget">): string | undefined {
-	if (msg.replyTarget === null) return undefined;
-	return msg.replyTarget ?? msg.messageId;
-}
-
-/** 有界等待：任务结束或超时即返回（不抛错；用于关闭与回收这类"尽力而为"的清理）。 */
-async function boundedWait(task: Promise<unknown>, ms: number): Promise<void> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<void>((resolve) => {
-		timer = setTimeout(resolve, ms);
-		timer.unref?.();
-	});
-	try { await Promise.race([task.then(() => undefined, () => undefined), timeout]); }
-	finally { if (timer) clearTimeout(timer); }
-}
-
-/** `/reload` 的回执：数量、技能增减、加载问题（各最多列 10 条）。 */
-function formatReloadSummary(summary: ReloadSummary): string {
-	const list = (names: string[]) => names.length > 10 ? `${names.slice(0, 10).join("、")} 等 ${names.length} 个` : names.join("、");
-	const lines = [`已重新加载：扩展 ${summary.extensions} 个、技能 ${summary.skills.length} 个、提示模板 ${summary.prompts} 个；对话历史不变`];
-	if (summary.addedSkills.length) lines.push(`新增技能：${list(summary.addedSkills)}`);
-	if (summary.removedSkills.length) lines.push(`移除技能：${list(summary.removedSkills)}`);
-	if (summary.problems.length) {
-		lines.push(`有 ${summary.problems.length} 处加载问题：`, ...summary.problems.slice(0, 10).map((problem) => `· ${problem.slice(0, 200)}`));
-	}
-	return lines.join("\n");
-}

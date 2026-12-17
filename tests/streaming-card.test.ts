@@ -407,3 +407,46 @@ test("流式卡片：收尾写入期间到达的增量不得覆盖最终正文",
 	assert.equal(contents.at(-1), "最终答案", `最后一次写入必须是最终正文（实际：${JSON.stringify(contents)}）`);
 	assert.ok(!contents.includes("中间态内容"), "收尾期间的增量不应写入");
 });
+
+test("流式卡片：正文写成功但页脚元素和回退拼接都写失败时，finish 仍算成功（避免触发整段文本重复发送）", async () => {
+	let streamWrites = 0;
+	const request = async (opts: { url: string; method: string; data?: unknown }) => {
+		if (opts.url === "/open-apis/cardkit/v1/cards") return { data: { card_id: "card-1" } };
+		if (opts.url.startsWith("/open-apis/im/v1/messages")) return { data: { message_id: "om-card-1" } };
+		if (opts.url.endsWith("/elements/metrics/content")) return { code: 300301, msg: "invalid param content" };
+		if (opts.url.endsWith("/elements/stream/content")) {
+			streamWrites += 1;
+			// 第 1 次是最终正文（成功），第 2 次是回退拼接页脚（模拟失败）
+			if (streamWrites >= 2) return { code: 300301, msg: "invalid param content" };
+		}
+		return { data: {} };
+	};
+	const card = new StreamingCard({ rawRequest: request, throttleMs: 0, now: () => 1_000 });
+	await card.start({ chatId: "oc_x" });
+	const ok = await card.finish("最终答案", { metrics: "本轮 页脚" });
+	assert.equal(ok, true, "正文已落卡时，页脚双失败也不得把整轮标成失败");
+});
+
+test("流式卡片：收尾最终正文写失败时，尝试 bestEffortNote 消除旋转指示器并返回 false", async () => {
+	const contents: string[] = [];
+	let failOnce = true;
+	const request = async (opts: { url: string; method: string; data?: unknown }) => {
+		if (opts.url === "/open-apis/cardkit/v1/cards") return { data: { card_id: "card-1" } };
+		if (opts.url.startsWith("/open-apis/im/v1/messages")) return { data: { message_id: "om-card-1" } };
+		if (opts.url.endsWith("/elements/stream/content")) {
+			const content = String((opts.data as { content: string }).content);
+			contents.push(content);
+			if (failOnce) {
+				failOnce = false;
+				return { code: 300301, msg: "invalid param content" };
+			}
+		}
+		return { data: {} };
+	};
+	const card = new StreamingCard({ rawRequest: request, throttleMs: 0, now: () => 1_000 });
+	await card.start({ chatId: "oc_x" });
+	const ok = await card.finish("最终答案");
+	assert.equal(ok, false);
+	assert.equal(contents.length, 2, "失败后应补写一条收尾提示消除旋转指示器");
+	assert.ok(contents[1]!.includes("见下条消息"), `回退提示内容异常：${contents[1]}`);
+});

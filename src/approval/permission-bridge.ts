@@ -102,6 +102,7 @@ export interface PermissionBridgeDeps {
 	 * 屏幕上的旧卡还带着旧 token，点了只会得到「审批上下文不匹配」，
 	 * 也就是一张**点不动的卡**。此时撤销合并、各自弹卡。
 	 */
+	// biome-ignore lint/suspicious/noConfusingVoidType: 回调可以不返回（= 默认按重绘成功处理），不强迫调用方写 return undefined
 	onCardRefresh?: (pending: PendingApproval) => boolean | void | Promise<boolean | void>;
 	now?: () => number;
 }
@@ -190,9 +191,10 @@ export class PermissionBridge {
 			// 换 token：旧卡面上没列出这个新请求，点旧卡不能把它一起批了（只认重绘后的卡）
 			const token = randomUUID();
 			leader.token = token;
-			let drawn: boolean | void = undefined;
+			let drawn: boolean | undefined;
 			try {
-				drawn = await this.deps.onCardRefresh?.(leader);
+				const refreshed = await this.deps.onCardRefresh?.(leader);
+				drawn = typeof refreshed === "boolean" ? refreshed : undefined;
 			} catch (error) {
 				this.deps.onAudit?.({
 					conversationKey: leader.conversationKey, sessionId: leader.sessionId, runId: leader.runId,

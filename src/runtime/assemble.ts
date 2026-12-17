@@ -291,7 +291,7 @@ export async function assembleBridge(ctx: AssembleContext): Promise<void> {
 						: { status: "rejected" as const, detail: res?.error ?? "发送失败" };
 				},
 				allowedOperatorIds: () => effectiveAdmins(rt.config),
-			// 澄清提问：发出卡片就返回，不等待（本轮随即结束）；用户点选项会以新消息进入会话
+			// 澄清提问：发出卡片后有界等待（默认 60s，waitMs=0 为纯异步）；等到了作为工具结果返回，超时后卡片仍可点（答案以新消息进入会话）
 			askChoice: async (input) => {
 				if (!rt.clarificationStore) return { status: "unavailable" as const, detail: "澄清存储未初始化" };
 				if (!input.route?.chatId) return { status: "unavailable" as const, detail: "没有活动会话" };

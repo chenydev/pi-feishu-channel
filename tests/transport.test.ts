@@ -383,3 +383,38 @@ test("transport：补收按倒序取、翻回升序，并透传 has_more（截�
 		await instance.stop();
 	}
 });
+
+test("transport：resolveUserName 过期刷新时更新 Map 插入顺序（LRU 不误驱逐刚刷新的活跃用户）", async () => {
+	let now = 1_000;
+	const sdk = {
+		Domain: { Feishu: "feishu", Lark: "lark" },
+		Client: class {
+			async request(opts: { url: string }) {
+				if (opts.url === "/open-apis/bot/v3/info") return { bot: { open_id: "ou_bot", bot_name: "Bot" } };
+				const id = opts.url.split("/").pop() ?? "";
+				return { code: 0, data: { user: { name: `Name_${id}` } } };
+			}
+		},
+		WSClient: class {
+			status = "connected";
+			constructor(readonly opts: WsOptions) {}
+			start() { this.opts.onReady?.(); }
+			close() { this.status = "idle"; }
+			getConnectionStatus() { return this.status; }
+		},
+		EventDispatcher: class { register() { return this; } },
+	} as unknown as LarkSdkLike;
+	const instance = transport(sdk, { now: () => now });
+	await instance.start();
+	try {
+		await instance.resolveUserName("ou_active");
+		await instance.resolveUserName("ou_stale");
+		// 11 分钟后缓存过期，刷新 ou_active，使其移到 Map 末尾
+		now += 11 * 60_000;
+		await instance.resolveUserName("ou_active");
+		const map = (instance as unknown as { userNames: Map<string, unknown> }).userNames;
+		assert.deepEqual([...map.keys()], ["ou_stale", "ou_active"]);
+	} finally {
+		await instance.stop();
+	}
+});

@@ -4,7 +4,7 @@
  * 设计取舍 —— **卡片承载最终答案，可靠性仍由文本通道兜底**：
  * - 卡片负责「边想边显示」，收尾写入最终正文；成功即视为该 turn 的 final 已交付（同时 ack 待处理记录）。
  * - 卡片创建/更新任一失败都降级：记录日志、停掉更新，调用方改走既有 durable outbox 文本路径。
- * - 更新节流（默认 800ms）+ 只发累积文本，避免每个 token 都打 API。
+ * - 更新节流（默认 1000ms）+ 只发累积文本，避免每个 token 都打 API。
  *
  * 已实测可用的最小 API 集（2026-09-19 用真实租户验证）：
  * - `POST /open-apis/cardkit/v1/cards`                         创建卡片实体 → card_id
@@ -38,7 +38,7 @@ export const METRICS_ELEMENT_ID = "metrics";
 export interface StreamingCardDeps {
 	rawRequest: (opts: { url: string; method: string; params?: unknown; data?: unknown }) => Promise<unknown>;
 	log?: (level: "debug" | "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
-	/** 更新节流（毫秒），默认 800。 */
+	/** 更新节流（毫秒），默认 1000。 */
 	throttleMs?: number;
 	/** 打字机参数（分端字段的 common 值）；默认 50ms / 50 字，见 streaming_config 注释。 */
 	printFrequencyMs?: number;
@@ -70,7 +70,6 @@ export class StreamingCard {
 	private streamingClosed = false;
 	/** 收尾阶段：此时 doWrite 不再用 pendingText 覆盖传入的最终文本。 */
 	private finalizing = false;
-	/** 写入串行链：保证同一卡片上的 PUT 不会并发。 */
 	/** 写入链：保证同一卡片的 PUT 严格顺序（并发会导致空白卡片）。 */
 	private writeChain: Promise<void> = Promise.resolve();
 	// 埋点：卡片 API 累计耗时（判断卡片是不是瓶颈）
@@ -90,9 +89,7 @@ export class StreamingCard {
 	private readonly startedAt: number;
 
 	constructor(private deps: StreamingCardDeps) {
-		// 默认 200ms：实测飞书 CardKit 在 200ms 间隔下连续 8 次更新全部落地
-		// （真正限制吞吐的是 HTTP 往返，不是平台频率），因此这个值可以按体感调。
-		// 显式传入时按传入值走 —— 调用方（config/测试）知道自己要什么。
+		// 缺省 1000ms；显式传入时按传入值走（实测飞书 CardKit 在 200ms 间隔下也能连续更新，真正限制吞吐的是 HTTP 往返）。
 		this.throttleMs = Math.max(0, deps.throttleMs ?? 1000);
 		this.printFrequencyMs = Math.max(1, deps.printFrequencyMs ?? 50);
 		this.printStep = Math.max(1, deps.printStep ?? 50);
@@ -212,17 +209,20 @@ export class StreamingCard {
 		this.pendingText = undefined;
 		if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
 		// writeChain 保证最终内容一定排在所有在途写入之后落地
-		let ok = await this.flushText(finalText);
+		const ok = await this.flushText(finalText);
 		const metrics = options?.metrics?.trim();
 		let metricsFallback = false;
 		if (ok && metrics) {
 			// 声明了页脚元素就走独立块；没声明（footer 关闭）或写失败则拼在正文末尾 ——
-			// 元信息可以换位置，但不能静默丢掉。
-			if (this.withMetrics) ok = await this.writeMetrics(metrics);
-			if (!ok || !this.withMetrics) {
+			// 正文在前面已写进卡片：无论页脚回退写入是否成功，整轮正文都已送达（ok 保持 true）。
+			const metricsOk = this.withMetrics ? await this.writeMetrics(metrics) : false;
+			if (!metricsOk) {
 				metricsFallback = true;
-				ok = await this.flushText(`${finalText}\n\n${metrics}`);
+				await this.flushText(`${finalText}\n\n${metrics}`);
 			}
+		}
+		if (!ok && this.cardId) {
+			await this.bestEffortNote("⚠️ 卡片更新失败，完整回答见下条消息。");
 		}
 		this.finished = true;
 		// 汇总可用于判断"吐字"流畅度：写入次数 / 内容长度 / 实际节流

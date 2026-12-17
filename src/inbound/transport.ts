@@ -12,11 +12,29 @@
  */
 import { type DocCommentEvent, parseDocCommentEvent } from "./doc-comments.js";
 import { type MeetingInvite, parseMeetingInvite } from "./meeting-invite.js";
-import type { BotIdentity, BridgeConfig, FeishuInboundMessage } from "../types.js";
-import type { ResourceRef } from "../types.js";
+import type { BotIdentity, BridgeConfig, FeishuInboundMessage, ResourceRef } from "../types.js";
 import { normalizeFeishuMessage } from "./normalize.js";
-import { apiErrorCode, assertApiOk, isReplyFallbackCode } from "../outbound/api-errors.js";
+import {
+	addMessageReaction,
+	deleteRecalledMessage,
+	downloadMessageResource,
+	fetchChatHistory,
+	fetchChatMemberIds,
+	fetchChatName,
+	fetchQuotedMessageText,
+	oggOpusDurationMs,
+	patchInteractiveCard,
+	putTextMessage,
+	removeMessageReaction,
+	sendInteractiveCard,
+	sendUserMessage,
+	type TransportRestHost,
+	uploadMessageFile,
+	uploadMessageImage,
+} from "./transport-rest.js";
 import type { Readable } from "node:stream";
+
+export { oggOpusDurationMs };
 
 // ---- 结构接口（真实 @larksuiteoapi/node-sdk 满足；测试注入 fake）----
 
@@ -365,48 +383,20 @@ export class FeishuTransport {
 		}
 	}
 
-	/**
-	 * 拉取被回复消息原文（回复链路可见性的关键）。失败返回 undefined。
-	 * 任意消息类型都走 normalize（post/合并转发/分享群名片/卡片都转成可读文本），
-	 * 不再把 post 的原始 JSON 塞进提示词。
-	 */
+	private restHost(): TransportRestHost {
+		return {
+			client: this.client,
+			botIdentity: this.botIdentity,
+			authedRequest: (opts) => this.authedRequest(opts),
+			rawRequest: (opts) => this.rawRequest(opts),
+			normalizeInbound: (input) => this.normalizeInbound(input),
+			log: this.deps.log,
+		};
+	}
+
+	/** 拉取被回复消息原文（回复链路可见性的关键，实现见 `transport-rest.ts`）。 */
 	async getMessageText(messageId: string): Promise<string | undefined> {
-		try {
-			const res = (await this.authedRequest({ url: `/open-apis/im/v1/messages/${messageId}`, method: "GET" })) as Record<string, unknown>;
-			const data = (res?.data ?? res) as Record<string, unknown>;
-			const items = Array.isArray(data?.items) ? (data.items as Array<Record<string, unknown>>) : undefined;
-			const msg = (items?.[0] ?? data?.message ?? data) as Record<string, unknown> | undefined;
-			if (!msg) return undefined;
-			// 实测（2026-09-02）：content 在 body.content（嵌套 JSON），顶层 content 缺失
-			const body = (msg.body ?? {}) as Record<string, unknown>;
-			const content = typeof msg.content === "string" ? msg.content : typeof body.content === "string" ? body.content : undefined;
-			if (!content) return undefined;
-			const messageType = typeof msg.msg_type === "string" ? msg.msg_type : typeof msg.message_type === "string" ? msg.message_type : "text";
-			// 卡片消息：正文在卡片里，从 API 拿不到（只拿到 card_id 引用）。
-			// 返回 undefined 让上层给一句短提示，而不是把卡片 JSON 整块喂进提示词。
-			try {
-				const parsed = JSON.parse(content) as Record<string, unknown>;
-				if (parsed.type === "card") return undefined;
-			} catch { /* 非 JSON 内容交给 normalize */ }
-			const normalized = normalizeFeishuMessage({
-				messageId,
-				chatId: typeof msg.chat_id === "string" ? msg.chat_id : "",
-				chatType: "group",
-				messageType,
-				content,
-				sender: { sender_id: {}, sender_type: undefined },
-				mentions: Array.isArray(msg.mentions) ? msg.mentions : undefined,
-				bot: this.botIdentity,
-			});
-			const text = normalized.text.trim();
-			return text || undefined;
-		} catch (err) {
-			this.deps.log?.("warn", "feishu.transport.quote_fetch_failed", {
-				messageId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			return undefined;
-		}
+		return fetchQuotedMessageText(this.restHost(), messageId);
 	}
 
 	/** 整体重建：SDK 自动重连失败（终态）后由 supervisor 调用（指数退避在 supervisor）。 */
@@ -428,104 +418,26 @@ export class FeishuTransport {
 		}
 	}
 
-	/** 获取单个 chat 的有界历史消息，供短时断线补收。 */
-	/**
-	 * 按 chat 拉取时间窗内的历史消息（断线补收用）。
-	 *
-	 * 返回 `hasMore`：接口在这一页之后还有记录 —— 调用方据此判断补收是否被截断。
-	 * 取数按**时间倒序**（`ByCreateTimeDesc`）再翻回升序：接口单页最多 50 条，
-	 * 超出时丢掉的是更早的消息，用户最后问的那几条一定在里面。
-	 */
+	/** 按 chat 拉取时间窗内的历史消息（断线补收用，实现见 `transport-rest.ts`）。 */
 	async listChatHistory(
 		chatId: string,
 		startTimeMs: number,
 		endTimeMs: number,
 		limit = 50,
 	): Promise<{ messages: FeishuInboundMessage[]; hasMore: boolean }> {
-		const res = (await this.authedRequest({
-			url: "/open-apis/im/v1/messages",
-			method: "GET",
-			params: {
-				// 枚举值是 "chat" / "thread"；写成 "chat_id" 会被接口以 400 拒绝（补收因此从未成功过）。
-				container_id_type: "chat",
-				container_id: chatId,
-				start_time: String(Math.floor(startTimeMs / 1000)),
-				end_time: String(Math.ceil(endTimeMs / 1000)),
-				sort_type: "ByCreateTimeDesc",
-				// 接口单页上限 50；超出时按倒序保留最新的（`hasMore` 会告诉调用方被截断了）
-				page_size: Math.max(1, Math.min(50, limit)),
-			},
-		})) as Record<string, unknown>;
-		const data = (res.data ?? res) as Record<string, unknown>;
-		const items = Array.isArray(data.items) ? data.items as Array<Record<string, unknown>> : [];
-		const hasMore = data.has_more === true;
-		const output: FeishuInboundMessage[] = [];
-		for (const item of items.slice(0, limit)) {
-			const body = (item.body ?? {}) as Record<string, unknown>;
-			const sender = (item.sender ?? {}) as Record<string, unknown>;
-			const rawSenderId = sender.id ?? sender.sender_id ?? {};
-			const idType = typeof sender.id_type === "string" ? sender.id_type : "open_id";
-			const senderId = typeof rawSenderId === "string" ? { [idType]: rawSenderId } : rawSenderId as Record<string, unknown>;
-			const normalized = await this.normalizeInbound({
-				messageId: typeof item.message_id === "string" ? item.message_id : "",
-				chatId: typeof item.chat_id === "string" ? item.chat_id : chatId,
-				chatType: typeof item.chat_type === "string" ? item.chat_type : "group",
-				messageType: typeof item.msg_type === "string" ? item.msg_type : typeof item.message_type === "string" ? item.message_type : "text",
-				content: typeof body.content === "string" ? body.content : typeof item.content === "string" ? item.content : "",
-				sender: { sender_id: senderId, sender_type: sender.sender_type },
-				mentions: Array.isArray(item.mentions) ? item.mentions : undefined,
-				parentId: typeof item.parent_id === "string" ? item.parent_id : undefined,
-				rootId: typeof item.root_id === "string" ? item.root_id : undefined,
-				threadId: typeof item.thread_id === "string" ? item.thread_id : undefined,
-				bot: this.botIdentity,
-			});
-			if (normalized) output.push(normalized);
-		}
-		// 倒序取回、翻成升序交给调用方：补收按时间顺序处理
-		output.reverse();
-		return { messages: output, hasMore };
+		return fetchChatHistory(this.restHost(), chatId, startTimeMs, endTimeMs, limit);
 	}
 
 	async downloadResource(ref: ResourceRef, maxBytes: number): Promise<{ buffer: Buffer; mimeType?: string }> {
-		const messageResource = this.client?.im?.v1?.messageResource;
-		if (!messageResource) throw new Error("messageResource.get unavailable");
-		const response = await messageResource.get({
-			params: { type: ref.kind === "image" ? "image" : "file" },
-			path: { message_id: ref.messageId, file_key: ref.key },
-		});
-		const headers = response.headers ?? {};
-		const declared = Number(headers["content-length"] ?? headers["Content-Length"] ?? 0);
-		if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`resource too large: ${declared} > ${maxBytes}`);
-		const chunks: Buffer[] = [];
-		let total = 0;
-		for await (const chunk of response.getReadableStream()) {
-			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-			total += buffer.length;
-			if (total > maxBytes) throw new Error(`resource too large: ${total} > ${maxBytes}`);
-			chunks.push(buffer);
-		}
-		const contentType = headers["content-type"] ?? headers["Content-Type"];
-		return { buffer: Buffer.concat(chunks), mimeType: typeof contentType === "string" ? contentType.split(";")[0]?.trim() : undefined };
+		return downloadMessageResource(this.client, ref, maxBytes);
 	}
 
 	async uploadImage(image: Buffer): Promise<string> {
-		const api = this.client?.im?.v1?.image;
-		if (!api) throw new Error("image.create unavailable");
-		const response = await api.create({ data: { image_type: "message", image } }) as { image_key?: string; data?: { image_key?: string } };
-		const key = response.data?.image_key ?? response.image_key;
-		if (!key) throw new Error("upload image failed: no image_key");
-		return key;
+		return uploadMessageImage(this.client, image);
 	}
 
 	async uploadFile(fileName: string, file: Buffer, fileType: "stream" | "mp4" | "opus" = "stream"): Promise<string> {
-		const api = this.client?.im?.v1?.file;
-		if (!api) throw new Error("file.create unavailable");
-		// opus 带上时长（毫秒），否则客户端语音条显示 0 秒
-		const duration = fileType === "opus" ? oggOpusDurationMs(file) : undefined;
-		const response = await api.create({ data: { file_type: fileType, file_name: fileName, file, ...(duration ? { duration } : {}) } }) as { file_key?: string; data?: { file_key?: string } };
-		const key = response.data?.file_key ?? response.file_key;
-		if (!key) throw new Error("upload file failed: no file_key");
-		return key;
+		return uploadMessageFile(this.client, fileName, file, fileType);
 	}
 
 	private dispatchLifecycle(kind: string, data: unknown): void {
@@ -541,96 +453,29 @@ export class FeishuTransport {
 		});
 	}
 
-	/**
-	 * 私聊某个用户（receive_id_type=open_id）。私聊还没建立时飞书会自动建。
-	 * 返回 message_id；业务码非 0 抛出。
-	 */
+	/** 私聊某个用户（receive_id_type=open_id）。私聊还没建立时飞书会自动建。 */
 	async sendToUser(openId: string, msgType: "text" | "interactive" | "file", content: unknown): Promise<string> {
 		return (await this.sendToUserDetailed(openId, msgType, content)).messageId;
 	}
 
-	/** 同 sendToUser，额外返回私聊的 chat_id（之后在这个私聊里开任务、回复）。 */
+	/** 同 sendToUser，额外返回私聊的 chat_id（实现见 `transport-rest.ts`）。 */
 	async sendToUserDetailed(openId: string, msgType: "text" | "interactive" | "file", content: unknown): Promise<{ messageId: string; chatId?: string }> {
-		const response = await this.rawRequest({
-			url: "/open-apis/im/v1/messages", method: "POST",
-			params: { receive_id_type: "open_id" },
-			data: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
-		});
-		assertApiOk(response, "send to user");
-		const data = (response as { data?: { message_id?: string; chat_id?: string } }).data;
-		const messageId = data?.message_id;
-		if (!messageId) throw new Error("send to user returned no message_id");
-		return { messageId, ...(data?.chat_id ? { chatId: data.chat_id } : {}) };
+		return sendUserMessage(this.restHost(), openId, msgType, content);
 	}
 
 	/** 群名（放行卡上要让管理员认得出是哪个群）；失败返回 undefined。 */
 	async getChatName(chatId: string): Promise<string | undefined> {
-		try {
-			const response = await this.rawRequest({ url: `/open-apis/im/v1/chats/${chatId}`, method: "GET" }) as { code?: number; data?: { name?: string } };
-			return response?.code === 0 || response?.code === undefined ? response?.data?.name : undefined;
-		} catch {
-			return undefined;
-		}
+		return fetchChatName(this.restHost(), chatId);
 	}
 
-	/**
-	 * 开通申请：群成员 open_id（只含真人，不含机器人）。拿不到（缺 im:chat.members:read 权限等）返回 undefined，
-	 * 调用方按"管理员不在群里"处理 —— 转为私聊审批，不会因此失败。最多翻 10 页（1000 人）。
-	 */
+	/** 开通申请：群成员 open_id（最多翻 10 页，实现见 `transport-rest.ts`）。 */
 	async listChatMemberIds(chatId: string): Promise<Set<string> | undefined> {
-		const ids = new Set<string>();
-		let pageToken: string | undefined;
-		try {
-			for (let page = 0; page < 10; page++) {
-				const response = await this.rawRequest({
-					url: `/open-apis/im/v1/chats/${chatId}/members`, method: "GET",
-					params: { member_id_type: "open_id", page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) },
-				}) as { code?: number; msg?: string; data?: { items?: Array<{ member_id?: string }>; has_more?: boolean; page_token?: string } };
-				if (response?.code !== undefined && response.code !== 0) {
-					this.deps.log?.("warn", "feishu.transport.chat_members_failed", { chatId, code: response.code, msg: response.msg, hint: "需要应用具备「获取群成员」权限（im:chat.members:read）；缺失时开通申请改为私聊归属人" });
-					return undefined;
-				}
-				for (const item of response?.data?.items ?? []) if (item.member_id) ids.add(item.member_id);
-				if (!response?.data?.has_more || !response.data.page_token) break;
-				pageToken = response.data.page_token;
-			}
-			return ids;
-		} catch (error) {
-			this.deps.log?.("warn", "feishu.transport.chat_members_failed", { chatId, error: error instanceof Error ? error.message : String(error) });
-			return undefined;
-		}
+		return fetchChatMemberIds(this.restHost(), chatId);
 	}
 
-	/**
-	 * 发交互卡片（审批卡、状态卡等）。业务码非 0 视为失败（抛出）；
-	 * 被回复消息已撤回/不存在时回退为直接发送 —— 否则审批卡根本没发出去，工具只能干等到超时。
-	 */
+	/** 发交互卡片（审批卡、状态卡等，实现见 `transport-rest.ts`）。 */
 	async sendCard(chatId: string, card: unknown, opts: { replyTo?: string; threadId?: string } = {}): Promise<string | undefined> {
-		const content = JSON.stringify(card);
-		const create = () => this.rawRequest({
-			url: "/open-apis/im/v1/messages", method: "POST",
-			params: opts.threadId ? { receive_id_type: "thread_id" } : { receive_id_type: "chat_id" },
-			data: { receive_id: opts.threadId ?? chatId, msg_type: "interactive", content },
-		});
-		let response: unknown;
-		if (opts.replyTo) {
-			try {
-				response = await this.rawRequest({
-					url: `/open-apis/im/v1/messages/${opts.replyTo}/reply`, method: "POST",
-					data: { msg_type: "interactive", content, reply_in_thread: Boolean(opts.threadId) },
-				});
-				if (isReplyFallbackCode((response as { code?: number } | undefined)?.code)) response = await create();
-			} catch (error) {
-				if (!isReplyFallbackCode(apiErrorCode(error))) throw error;
-				response = await create();
-			}
-		} else {
-			response = await create();
-		}
-		assertApiOk(response, "send card");
-		const messageId = (response as { data?: { message_id?: string } }).data?.message_id;
-		if (!messageId) throw new Error("send card returned no message_id");
-		return messageId;
+		return sendInteractiveCard(this.restHost(), chatId, card, opts);
 	}
 
 	private async handleCardAction(data: unknown): Promise<unknown> {
@@ -713,6 +558,7 @@ export class FeishuTransport {
 		} catch (error) {
 			this.deps.log?.("debug", "feishu.transport.user_name_failed", { error: error instanceof Error ? error.message : String(error) });
 		}
+		this.userNames.delete(openId);
 		this.userNames.set(openId, { name, at: this.now() });
 		if (this.userNames.size > 1_000) this.userNames.delete(this.userNames.keys().next().value!);
 		return name;
@@ -726,39 +572,12 @@ export class FeishuTransport {
 
 	/** 添加表情回应（hermes 式"处理中"指示）：POST reactions。返回 reaction_id。 */
 	async addReaction(messageId: string, emoji: string): Promise<string | undefined> {
-		try {
-			const res = (await this.authedRequest({
-				url: `/open-apis/im/v1/messages/${messageId}/reactions`,
-				method: "POST",
-				data: { reaction_type: { emoji_type: emoji } },
-			})) as Record<string, unknown>;
-			const data = (res?.data ?? res) as Record<string, unknown>;
-			const reactionId = typeof data?.reaction_id === "string" ? data.reaction_id : undefined;
-			return reactionId;
-		} catch (err) {
-			this.deps.log?.("debug", "feishu.transport.reaction_add_failed", {
-				messageId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			return undefined;
-		}
+		return addMessageReaction(this.restHost(), messageId, emoji);
 	}
 
 	/** 移除表情回应（处理完成）。 */
 	async removeReaction(messageId: string, reactionId: string): Promise<boolean> {
-		try {
-			await this.authedRequest({
-				url: `/open-apis/im/v1/messages/${messageId}/reactions/${reactionId}`,
-				method: "DELETE",
-			});
-			return true;
-		} catch (err) {
-			this.deps.log?.("debug", "feishu.transport.reaction_remove_failed", {
-				messageId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			return false;
-		}
+		return removeMessageReaction(this.restHost(), messageId, reactionId);
 	}
 
 	/** REST 出站原语（sender 复用同一 client）。与 authedRequest 同一实现（SDK client 自动附 token）。 */
@@ -766,79 +585,19 @@ export class FeishuTransport {
 		return this.authedRequest(opts);
 	}
 
-	/** 进度消息：编辑已发消息内容（飞书 im.v1.message.update 是 PUT——PATCH 会 400）。 */
-	/**
-	 * 更新已发出的交互卡片（把按钮置灰、换成终态）。
-	 * 注意与文本区分：文本用 PUT，**卡片用 PATCH**（飞书 im.v1.message.patch）。
-	 */
+	/** 更新已发出的交互卡片（文本用 PUT，卡片用 PATCH，实现见 `transport-rest.ts`）。 */
 	async updateCard(messageId: string, card: unknown): Promise<boolean> {
-		try {
-			// 没有 client 时 `?.request` 得到 undefined，旧代码把它当成功
-			if (!this.client) throw new Error("transport not started");
-			const response = (await this.client.request({
-				url: `/open-apis/im/v1/messages/${messageId}`,
-				method: "PATCH",
-				data: { content: JSON.stringify(card) },
-			})) as { code?: number; msg?: string } | undefined;
-			if (response && typeof response.code === "number" && response.code !== 0) {
-				this.deps.log?.("warn", "feishu.transport.card_update_rejected", {
-					messageId, code: response.code, msg: response.msg,
-				});
-				return false;
-			}
-			return true;
-		} catch (err) {
-			this.deps.log?.("warn", "feishu.transport.card_update_failed", {
-				messageId, error: err instanceof Error ? err.message : String(err),
-			});
-			return false;
-		}
+		return patchInteractiveCard(this.restHost(), messageId, card);
 	}
 
+	/** 进度消息：编辑已发消息内容（飞书 im.v1.message.update 是 PUT——PATCH 会 400）。 */
 	async editMessage(messageId: string, text: string): Promise<boolean> {
-		try {
-			if (!this.client) throw new Error("transport not started");
-			const response = (await this.client.request({
-				url: `/open-apis/im/v1/messages/${messageId}`,
-				method: "PUT",
-				data: { content: JSON.stringify({ text }), msg_type: "text" },
-			})) as { code?: number; msg?: string } | undefined;
-			// Promise resolve 不等于业务成功——非 0 业务码必须按失败处理，
-			// 否则串行写入器会把“未生效的编辑”当成成功，final 交接判断随之错误。
-			if (response && typeof response.code === "number" && response.code !== 0) {
-				this.deps.log?.("warn", "feishu.transport.edit_rejected", {
-					messageId,
-					code: response.code,
-					msg: response.msg,
-				});
-				return false;
-			}
-			return true;
-		} catch (err) {
-			this.deps.log?.("warn", "feishu.transport.edit_failed", {
-				messageId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			return false;
-		}
+		return putTextMessage(this.restHost(), messageId, text);
 	}
 
 	/** 进度消息：撤回消息（im.v1.message.recall）。 */
 	async recallMessage(messageId: string): Promise<boolean> {
-		try {
-			if (!this.client) throw new Error("transport not started");
-			assertApiOk(await this.client.request({
-				url: `/open-apis/im/v1/messages/${messageId}`,
-				method: "DELETE",
-			}), "recall");
-			return true;
-		} catch (err) {
-			this.deps.log?.("warn", "feishu.transport.recall_failed", {
-				messageId,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			return false;
-		}
+		return deleteRecalledMessage(this.restHost(), messageId);
 	}
 
 	/** 获取机器人身份：/open-apis/bot/v3/info（带 TTL 缓存，避免高频重启打爆接口）。 */
@@ -943,22 +702,5 @@ export class FeishuTransport {
 		const out = normalizeFeishuMessage(input);
 		if (!out.messageId) return undefined;
 		return out;
-	}
-}
-
-/**
- * Ogg Opus 时长（毫秒）= 最后一页的 granule position / 48kHz（Opus 在 Ogg 里固定 48k 时钟）。
- * 解析失败返回 undefined（不带 duration 上传，不影响发送）。
- */
-export function oggOpusDurationMs(buffer: Buffer): number | undefined {
-	try {
-		const last = buffer.lastIndexOf("OggS");
-		if (last < 0 || last + 14 > buffer.length) return undefined;
-		const granule = buffer.readBigInt64LE(last + 6);
-		if (granule <= 0n) return undefined;
-		const ms = Number((granule * 1000n) / 48000n);
-		return Number.isFinite(ms) && ms > 0 ? ms : undefined;
-	} catch {
-		return undefined;
 	}
 }

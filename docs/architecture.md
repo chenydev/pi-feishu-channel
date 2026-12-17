@@ -31,6 +31,10 @@ src/
 依赖方向自上而下：`types` / `config` 不依赖任何模块；`session` 依赖 `inbound`、`outbound`、`runtime`；
 `features/` 只通过 `BridgeRuntime` 与能力上下文访问桥，能力之间互不 import；只有 `index.ts` 依赖全部模块。
 
+- `inbound/transport.ts` 管理长连接和姓名缓存，消息、媒体、成员查询等 REST 操作由 `inbound/transport-rest.ts` 实现。
+- `session/conversation-manager.ts` 编排消息执行，`session/session-lifecycle.ts` 处理会话回收、释放、关闭、恢复、重置和撤回取消。
+- `interaction/clarification-store.ts` 管理提问状态，`interaction/clarification-cards.ts` 构建卡片并格式化答案。
+
 ### 可选能力插件
 
 每项默认关闭的能力是一个 `BridgeFeature`（`features/feature.ts`）：`enabled(config)` 为 false 时不创建任何对象、不登记任何东西。

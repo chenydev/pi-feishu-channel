@@ -76,6 +76,14 @@
   管理器 re-export 原名字，历史导入路径不变。
 - 重构（会话）：只读视图（队列统计/调度快照/`/queue list`/`/progress`/用量快照）搬到
   `session/session-views.ts` —— 全是读操作，和「下一轮怎么跑」没有共享状态。管理器 1342 → 1301 行。
+- 修复（流式卡片）：`StreamingCard.finish()` 在最终正文已写入卡片后，若页脚元素（`writeMetrics`）与回退拼接写入同时失败，保留 `ok = true`（不把已送达正文的卡片标成失败，避免上层触发整段文本重复发送）；若最终正文自身写失败且卡片已发出，补写一条 `bestEffortNote` 以消除卡片旋转指示器。
+- 修复（预算提醒）：`ConversationManager.recordRunUsage` 的 `budgetNotices` 去重键纳入当前 `limit`（管理员同日通过 `/feishu budget` 上调额度后，首次达到新额度 80% / 100% 时可再次收到提醒），并在记账时自动清理非当日的过期提醒标记。
+- 修复（姓名缓存）：`FeishuTransport.resolveUserName` 在缓存过期刷新时先 `delete` 再 `set`，使刷新后的活跃用户移到 `Map` 末尾，避免在 1000 条上限淘汰时被按首次插入顺序误驱逐。
+- 重构（模块拆分）：
+  - `interaction/clarification-store.ts`（939 → 671 行）拆出卡片构建与展示格式化纯函数至 `interaction/clarification-cards.ts`（并从原模块 re-export）；
+  - `session/conversation-manager.ts`（1355 → 1120 行）拆出空闲回收、群模式切换释放、优雅关闭、启动恢复、会话重置与撤回取消至 `session/session-lifecycle.ts`；
+  - `inbound/transport.ts`（964 → 706 行）拆出消息拉取、媒体上传下载、私聊/群成员查询、卡片/消息编辑与表情回应等 REST 辅助至 `inbound/transport-rest.ts`（并从原模块 re-export `oggOpusDurationMs`）。
+- 维护（代码卫生）：消除 `approval/permission-bridge.ts` 的 Biome lint 警告，清理各处重复/错位 JSDoc 与过期注释，同步更新 `docs/development/progress.md` 结构指标。
 
 ## 0.3.2
 

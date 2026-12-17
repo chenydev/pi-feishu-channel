@@ -8,13 +8,13 @@
 
 | 指标 | 基线 | 当前 | 目标 |
 |---|---|---|---|
-| `index_lines` | 2267 | 238 | < 300 |
-| `index_closure_state` | 33 | 0 | ≤ 3 |
-| `index_inner_functions` | 50 | 2 | ≤ 5 |
+| `index_lines` | 2267 | 269 | < 300 |
+| `index_closure_state` | 33 | 2 | ≤ 3 |
+| `index_inner_functions` | 50 | 4 | ≤ 5 |
 | `manager_forwarders` | 16 | 0 | 0 |
-| `manager_lines` | 1590 | 1522 | 只减不增 |
+| `manager_lines` | 1590 | 1120 | 只减不增 |
 | `internal_id_refs` | 0 | 0 | 0 |
-| `tests` | 650 | 750 | 只增不减 |
+| `tests` | 650 | 947 | 只增不减 |
 
 ## 条目
 

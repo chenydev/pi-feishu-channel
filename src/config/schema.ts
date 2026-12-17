@@ -5,7 +5,7 @@
  * - 未知字段：`unknownConfigFields()` 按 schema 找出拼错或过时的字段（不报错，`/feishu doctor` 会列出）；
  * - 类型：`FileConfig` 由 schema 推导，tests/config-schema.test.ts 保证它与 `BridgeConfig` 的字段一一对应。
  *
- * 默认值仍在 `DEFAULT_CONFIG`（types.ts），合并与规整在 `loadConfig`（config.ts）。
+ * 默认值仍在 `DEFAULT_CONFIG`（types.ts），合并与整理在 `loadConfig`（config.ts）。
  * 每个字段带说明（`FieldMeta`），`npm run docs:config` 据此生成 docs/configuration.md。
  * 以 `_` 或 `$` 开头的键当注释用（如 `"_comment"`、`"$schema"`），不校验也不报未知。
  */
