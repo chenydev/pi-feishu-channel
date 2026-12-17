@@ -4,9 +4,7 @@
   "domain": "feishu",
   "timezone": "Asia/Shanghai",
   "groupPolicy": "mention",
-  "groupPolicyByChat": {
-    "oc_test_chat_id": "mention"
-  },
+  "groupPolicyByChat": {},
   "groupRules": {},
   "allowChats": [
     "oc_test_chat_id"
@@ -62,7 +60,6 @@
     "showContext": true,
     "showSession": true
   },
-  "footerByChat": {},
   "usage": {
     "balanceTtlMs": 300000,
     "snapshots": true,
@@ -90,72 +87,16 @@
   "dedupCacheSize": 4096,
   "dedupTtlMs": 86400000,
   "maxActiveSessions": 8,
-  "ignoreAtAll": true,
-  "streamingCard": {
-    "enabled": false,
-    "throttleMs": 1000,
-    "printFrequencyMs": 20,
-    "printStep": 3
-  },
-  "longReply": {
-    "asFile": false,
-    "thresholdChars": 6000
-  },
-  "directBash": {
-    "enabled": false,
-    "allowAsk": false,
-    "p2pOnly": false,
-    "timeoutMs": 60000
-  },
-  "cron": {
-    "enabled": false,
-    "catchUp": "skip"
-  },
-  "alerts": {
-    "enabled": false
-  },
   "rateLimit": {
     "perUserPerMinute": 0
   },
+  "streamingCard": {
+    "enabled": false,
+    "throttleMs": 1000,
+    "printFrequencyMs": 50,
+    "printStep": 50
+  },
   "metrics": {
-    "enabled": false,
-    "host": "127.0.0.1",
-    "port": 8787
-  },
-  "onboarding": {
-    "welcome": true,
-    "notifyAdmins": true,
-    "accessRequest": false,
-    "accessRequestCooldownMs": 3600000,
-    "accessRequestMaxPerHour": 10,
-    "accessApprovers": "owner"
-  },
-  "feedback": {
-    "enabled": true
-  },
-  "clarify": {
-    "ttlMs": 86400000,
-    "waitMs": 60000
-  },
-  "cardTool": {
     "enabled": false
-  },
-  "stt": {
-    "provider": "off"
-  },
-  "retention": {
-    "sessionDays": 0
-  },
-  "statusHeartbeatMs": 30000,
-  "docComments": {
-    "enabled": false,
-    "allowUsers": []
-  },
-  "meetingInvite": {
-    "enabled": false
-  },
-  "docTools": {
-    "enabled": false,
-    "maxChars": 30000
   }
 }

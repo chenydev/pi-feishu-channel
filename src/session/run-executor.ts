@@ -11,7 +11,6 @@ import { adaptAgentEvent } from "../outbound/agent-event-adapter.js";
 import type { LiveChannel } from "../outbound/live-channel.js";
 import { createRunMetrics, elapsedMs as metricsElapsedMs, recordUsage, stripMarkdown } from "../outbound/run-metrics.js";
 import { StreamingCard } from "../outbound/streaming-card.js";
-import { resolveFooterEnabled } from "../config.js";
 import type { RateBudget } from "../runtime/rate-budget.js";
 import type { DeliveryTarget, PiImageContent } from "../types.js";
 import type { AgentHandle, BridgeSession, ConversationManagerDeps, QueuedMessage } from "./conversation-manager.js";
@@ -156,7 +155,7 @@ export class RunExecutor {
 			const preparedInput = await this.host.prepareAgentInput(item, sess.conversationKey);
 			const injectedPrompt = preparedInput.text;
 			resolvedResources = preparedInput.resources;
-			const sendReply = async (text: string): Promise<void> => {
+			const sendReply = async (text: string, needsReview = false): Promise<void> => {
 				if (sentFromEvent || !text.trim()) return;
 				try {
 					this.deps.log?.("debug", "feishu.conv.send_reply_start", logMeta({ chatId: sess.chatId, textLen: text.length }));
@@ -186,6 +185,7 @@ export class RunExecutor {
 						? (() => {
 							const ids = this.deps.durableOutbox!.enqueue(sess.chatId, cleaned, sendOpts, {
 								dedupeKey: `${item.messageId}:final`, laneKey: sess.conversationKey, kind: "final",
+								...(needsReview ? { needsReview: true } : {}),
 							});
 							envelopeId = ids[0];
 							return { success: ids.length > 0, messageId: undefined, error: undefined, fallback: undefined };
@@ -326,7 +326,7 @@ export class RunExecutor {
 					chatId: sess.chatId,
 					replyTo: item.replyTo,
 					threadId: sess.threadId ?? item.threadId,
-				}, "正在处理…", { withMetrics: resolveFooterEnabled(this.deps.config, sess.chatId).enabled });
+				}, "正在处理…", { withMetrics: this.deps.config.footer.enabled });
 				if (!started) streamCard = undefined;
 			}
 
@@ -388,10 +388,14 @@ export class RunExecutor {
 					? Math.round((cardText.length / ((lastDeltaAt - firstDeltaAt) / 1000)) * 10) / 10 : 0,
 			}));
 			let cardDelivered = false;
+			let needsReview = false;
 			if (streamCard && text) {
 				// 卡片承载最终答案：成功则不再重复发文本（失败则落回下面的 durable 文本通道）。
 				// 正文与页脚分开传：页脚是元信息，写进独立元素（见 StreamingCard.finish）。
 				cardDelivered = await streamCard.finish(rawText || text, footerBlock ? { metrics: footerBlock } : undefined);
+				if (cardDelivered && streamCard.sentMessageId) {
+					this.deps.onCardDelivered?.(streamCard.sentMessageId, sess.conversationKey, rawText || text);
+				}
 				if (cardDelivered && streamCard.overflowed) {
 					// 卡片只放得下前段 —— 全文走 durable 文本通道（分片、可重试），
 					// 交付成功与否以它为准，而不是以"卡片写成功"为准。
@@ -403,11 +407,12 @@ export class RunExecutor {
 					// 必须同时置 durableHandled，否则待处理记录不会 ack，重启后会把同一条消息重放成重复任务。
 					durableHandled = true;
 				} else {
-					this.deps.log?.("warn", "feishu.stream_card.fallback_to_text", logMeta({ chatId: sess.chatId }));
+					needsReview = streamCard.needsReview;
+					if (!needsReview) this.deps.log?.("warn", "feishu.stream_card.fallback_to_text", logMeta({ chatId: sess.chatId }));
 				}
 				streamCard = undefined;
 			}
-			if (text && !cardDelivered && !sentFromEvent) await sendReply(text);
+			if (text && !cardDelivered && !sentFromEvent) await sendReply(text, needsReview);
 			else if (!text) durableHandled = true;
 			runSucceeded = true;
 			this.autoName(activeAgent, item);

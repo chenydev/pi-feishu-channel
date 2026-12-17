@@ -164,7 +164,10 @@ export default function feishuBridgeExtension(pi: ExtensionAPI, deps: BridgeDeps
 		}),
 	});
 
-	registerTuiCommands(pi, { rt, log, statusText: () => status.text(), start: () => lifecycle.start(), stop: () => lifecycle.stop() });
+	registerTuiCommands(pi, {
+		rt, log, statusText: () => status.text(),
+		start: () => lifecycle.start(), stop: () => lifecycle.stop(), restart: () => lifecycle.restart(),
+	});
 
 	// ---- pi 事件 ----
 	pi.on("tool_call", async (event, ctx) => {

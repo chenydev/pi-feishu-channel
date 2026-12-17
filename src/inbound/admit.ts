@@ -30,11 +30,11 @@ export class LastSentCache {
 }
 
 /** 全局策略：groupPolicyByChat 兼容层 → groupRules → defaultGroupPolicy → groupPolicy */
-export function policyForChat(cfg: BridgeConfig, chatId: string): GroupPolicy {
-	const simple = cfg.groupPolicyByChat[chatId];
-	if (simple) return simple;
-	const rule = cfg.groupRules[chatId];
-	if (rule?.policy) return rule.policy;
+export function policyForChat(cfg: BridgeConfig, chatId?: string): GroupPolicy {
+	if (chatId !== undefined) {
+		if (Object.hasOwn(cfg.groupPolicyByChat, chatId)) return cfg.groupPolicyByChat[chatId]!;
+		if (Object.hasOwn(cfg.groupRules, chatId) && cfg.groupRules[chatId]?.policy) return cfg.groupRules[chatId]!.policy!;
+	}
 	return cfg.defaultGroupPolicy ?? cfg.groupPolicy;
 }
 

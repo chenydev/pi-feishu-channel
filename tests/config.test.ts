@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadConfig, saveConfig, saveConfigFields, resolvePaths, resolveTimezone, formatTimeInZone } from "../src/config.js";
+import { loadConfig, saveChatPolicy, saveConfig, saveConfigFields, resolvePaths, resolveTimezone, formatTimeInZone } from "../src/config.js";
+import { policyForChat, requireMentionForChat } from "../src/inbound/admit.js";
 import { DEFAULT_CONFIG } from "../src/types.js";
 
 function withConfigFile(value: unknown, run: (home: string) => void): void {
@@ -16,6 +17,56 @@ function withConfigFile(value: unknown, run: (home: string) => void): void {
 		rmSync(home, { recursive: true, force: true });
 	}
 }
+
+test("群策略：旧配置沿用原优先级，单群迁移不改变其他群", () => {
+	withConfigFile({
+		appSecret: "private-secret",
+		groupPolicy: "mention",
+		defaultGroupPolicy: "admin_only",
+		groupPolicyByChat: { oc_a: "open", oc_b: "disabled" },
+		groupRules: { oc_a: { policy: "blacklist", requireMention: true, prompt: "private-prompt" } },
+	}, (home) => {
+		const before = loadConfig(home, {});
+		assert.equal(policyForChat(before, "oc_a"), "open");
+		assert.equal(policyForChat(before, "oc_b"), "disabled");
+		assert.equal(policyForChat(before), "admin_only");
+		assert.equal(requireMentionForChat(before, "oc_a"), true);
+		assert.deepEqual(saveChatPolicy(home, "oc_a", "allowlist", {}), { ok: true, legacy: "open" });
+		const after = loadConfig(home, {});
+		assert.equal(policyForChat(after, "oc_a"), "allowlist");
+		assert.equal(policyForChat(after, "oc_b"), "disabled");
+		assert.equal(policyForChat(after), "admin_only");
+		assert.equal(requireMentionForChat(after, "oc_a"), true);
+		assert.equal(after.groupRules.oc_a?.prompt, "private-prompt");
+		assert.deepEqual(after.groupPolicyByChat, { oc_b: "disabled" });
+		const backupDir = join(dirname(resolvePaths(home).configFile), "policy-backups");
+		const [file] = readdirSync(backupDir);
+		assert.ok(file);
+		assert.deepEqual(JSON.parse(readFileSync(join(backupDir, file), "utf8")), { legacy: "open", previous: "blacklist" });
+	});
+});
+
+test("群策略：按启动优先级避免写入被环境变量屏蔽的配置", () => {
+	withConfigFile({ groupPolicyByChat: { oc_a: "mention" } }, (home) => {
+		const env = { FEISHU_GROUP_POLICY_BY_CHAT: JSON.stringify({ oc_a: "disabled" }) };
+		assert.equal(policyForChat(loadConfig(home, env), "oc_a"), "disabled");
+		assert.deepEqual(saveChatPolicy(home, "oc_a", "allowlist", env), { ok: false, reason: "env" });
+		assert.deepEqual(saveChatPolicy(home, "oc_a", "allowlist", { FEISHU_GROUP_RULES: "{}" }), { ok: false, reason: "env" });
+		assert.equal(policyForChat(loadConfig(home, {}), "oc_a"), "mention");
+		assert.ok(saveChatPolicy(home, "oc_b", "admin_only", env).ok);
+		assert.equal(policyForChat(loadConfig(home, env), "oc_b"), "admin_only");
+	});
+});
+
+test("群策略：迁移备份失败时保留原配置", () => {
+	withConfigFile({ groupPolicyByChat: { oc_a: "mention" } }, (home) => {
+		const { configFile } = resolvePaths(home);
+		const before = readFileSync(configFile, "utf8");
+		writeFileSync(join(dirname(configFile), "policy-backups"), "");
+		assert.deepEqual(saveChatPolicy(home, "oc_a", "open", {}), { ok: false, reason: "write" });
+		assert.equal(readFileSync(configFile, "utf8"), before);
+	});
+});
 
 test("config：env 支持 blacklist/admin_only 全部策略值", () => {
 	const blacklist = loadConfig("/not-used", { FEISHU_GROUP_POLICY: "blacklist" });
@@ -116,29 +167,14 @@ test("时区：formatTimeInZone 按指定时区格式化，且无效时区不抛
 	assert.doesNotThrow(() => formatTimeInZone(noon, "Bad/Zone"));
 });
 
-test("页脚群级开关：群级优先于全局，缺省跟随全局，非法值直接报错", async () => {
-	const { resolveFooterEnabled, loadConfig, saveConfig } = await import("../src/config.js");
-	const { DEFAULT_CONFIG } = await import("../src/types.js");
-	assert.deepEqual(resolveFooterEnabled(DEFAULT_CONFIG, "oc_a"), { enabled: false, source: "global" }, "默认关");
-	const base = { ...DEFAULT_CONFIG, footer: { ...DEFAULT_CONFIG.footer, enabled: true } };
-	assert.deepEqual(resolveFooterEnabled(base, "oc_a"), { enabled: true, source: "global" });
-	assert.deepEqual(resolveFooterEnabled({ ...base, footerByChat: { oc_a: false } }, "oc_a"), { enabled: false, source: "chat" });
-	assert.deepEqual(resolveFooterEnabled({ ...base, footerByChat: { oc_a: false } }, "oc_b"), { enabled: true, source: "global" }, "别的群不受影响");
-	assert.deepEqual(resolveFooterEnabled({ ...base, footer: { ...base.footer, enabled: false }, footerByChat: { oc_a: true } }, "oc_a"),
-		{ enabled: true, source: "chat" }, "全局关掉后，群级仍可单独打开");
-
-	// 落盘 + 重新加载：设置必须活过重启
-	const dir = mkdtempSync(join(tmpdir(), "feishu-footer-cfg-"));
-	try {
-		const cfg = { ...base, footerByChat: { oc_a: false } };
-		assert.equal(saveConfig(dir, cfg), true);
-		const reloaded = loadConfig(dir, {});
-		assert.deepEqual(reloaded.footerByChat, { oc_a: false });
-
-		// 非法值不能被静默当成默认值
-		writeFileSync(join(dir, "feishu-channel", "config.json"), JSON.stringify({ ...base, footerByChat: { oc_a: "yes" } }));
-		assert.throws(() => loadConfig(dir, {}), /config\.footerByChat\.oc_a：必须是 true\/false/);
-	} finally { rmSync(dir, { recursive: true, force: true }); }
+test("页脚默认全局关闭，旧会话设置不再覆盖全局值", () => {
+	for (const enabled of [false, true]) {
+		withConfigFile({ ...(enabled ? { footer: { enabled } } : {}), footerByChat: { oc_a: !enabled } }, (home) => {
+			const cfg = loadConfig(home, {});
+			assert.equal(cfg.footer.enabled, enabled);
+			assert.equal("footerByChat" in cfg, false);
+		});
+	}
 });
 
 test("进度档位：默认 all，env 可覆盖，非法值报错而不是静默回默认", () => {
@@ -279,16 +315,16 @@ test("配置写回：saveConfigFields 只写指定字段，不把默认值与 im
 	withConfigFile({ groupPolicy: "mention", customNote: "keep-me" }, (home) => {
 		const cfg = loadConfig(home, {});
 		cfg.implicitAdmins = ["ou_owner"];
-		cfg.footerByChat = { oc_a: false };
+		cfg.footer.enabled = true;
 		cfg.approval.autoApprove = ["read"];
-		assert.ok(saveConfigFields(home, cfg, ["footerByChat.oc_a", "approval.autoApprove"]));
+		assert.ok(saveConfigFields(home, cfg, ["footer.enabled", "approval.autoApprove"]));
 		const saved = JSON.parse(readFileSync(resolvePaths(home).configFile, "utf8"));
-		assert.deepEqual(saved.footerByChat, { oc_a: false });
+		assert.deepEqual(saved.footer, { enabled: true });
 		assert.deepEqual(saved.approval, { autoApprove: ["read"] }, "approval 里只出现被改的子字段");
 		assert.equal(saved.customNote, "keep-me", "文件里原有的内容保持原样");
 		assert.equal("implicitAdmins" in saved, false);
 		assert.equal("batch" in saved, false, "默认值不得被冻结进文件");
-		assert.deepEqual(loadConfig(home, {}).footerByChat, { oc_a: false });
+		assert.deepEqual(loadConfig(home, {}).footer.enabled, true);
 	});
 });
 

@@ -51,7 +51,6 @@
   "statusHeartbeatMs": 30000,
   "streamingCard": { "enabled": true, "throttleMs": 1000 },
   "footer": { "enabled": true, "showCost": true },
-  "footerByChat": { "oc_example_a": false },
   "docComments": { "enabled": false, "allowUsers": ["ou_example_1"] },
   "meetingInvite": { "enabled": false },
   "docTools": { "enabled": true, "maxChars": 20000 },

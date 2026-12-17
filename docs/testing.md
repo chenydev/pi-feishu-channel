@@ -32,6 +32,10 @@ CI（`.github/workflows/ci.yml`）在 Node 22 和 24 上执行 `npm run lint` �
 
 ### 飞书假服务
 
+`outbox-uncertain.test.ts` 模拟请求写入前后超时和响应丢失，核对服务端实际写入次数、分片与回退路径的 UUID、重启及人工确认。断线补收的开关、分页及准入测试见 `tests/features/history-recovery.test.ts`。
+
+`quoted-messages.test.ts` 通过消息查询返回聊天、消息类型、撤回状态和嵌套正文，核对交给 Pi 的引用内容、跨群和按人隔离、飞书桥重启后 CardKit 引用恢复。
+
 `tests/integration/fake-feishu.ts` 在进程内模拟开放平台接口，按真实平台的约束应答：
 
 - 同一条消息最多编辑 20 次，超出返回 230072；

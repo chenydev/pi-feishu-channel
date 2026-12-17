@@ -5,7 +5,9 @@
  * 组件之间的回调（连接状态、卡片点击、平台事件、命令、准入拒绝……）由调用方通过 `AssembleContext` 提供，
  * 这里只负责把它们接到对应组件上。
  */
-import { join } from "node:path";
+import { CardQuotes } from "./card-quotes.js";
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
 import { AlwaysApprovedStore } from "../approval/always-approved-store.js";
 import { buildApprovalCard } from "../approval/cards.js";
 import type { ToolGateResult } from "../approval/gate.js";
@@ -167,6 +169,9 @@ export async function assembleBridge(ctx: AssembleContext): Promise<void> {
 		onAudit: (event) => log.info("feishu.approval.audit", event),
 	});
 
+	const appKey = createHash("sha256").update(rt.config.appId).digest("hex").slice(0, 16);
+	const cardQuotes = new CardQuotes(join(dirname(paths.configFile), `card-quotes-${appKey}.json`),
+		Math.min(256, rt.config.lastSentCacheSize), () => log.warn("feishu.card_quotes.storage_failed"));
 	rt.lastSent = new LastSentCache(rt.config.lastSentCacheSize);
 	rt.sender = new Sender({
 		config: rt.config,
@@ -414,6 +419,10 @@ export async function assembleBridge(ctx: AssembleContext): Promise<void> {
 		editMessage: (messageId, text) => rt.transport?.editMessage(messageId, text) ?? Promise.resolve(false),
 		recallMessage: (messageId) => rt.transport?.recallMessage(messageId) ?? Promise.resolve(false),
 		lastSent: rt.lastSent,
+		onCardDelivered: (id, key, text) => {
+			rt.lastSent?.record(id);
+			cardQuotes.record(id, key, text);
+		},
 		reactions: {
 			add: (messageId, emoji) => rt.transport!.addReaction(messageId, emoji),
 			remove: (messageId, reactionId) => rt.transport!.removeReaction(messageId, reactionId),
@@ -422,6 +431,7 @@ export async function assembleBridge(ctx: AssembleContext): Promise<void> {
 	});
 
 	rt.pipeline = new InboundPipeline({
+		cardQuotes,
 		config: rt.config,
 		transport: rt.transport,
 		lastSent: rt.lastSent,

@@ -214,7 +214,7 @@ export function renderFooter(metrics: RunMetrics, options: FooterOptions): strin
 /**
  * 从「被引用消息原文」里去掉桥自己加的页脚块。
  *
- * 为什么需要：用户**引用回复**时，桥会把被引用消息前 500 字注入提示词
+ * 为什么需要：用户**引用回复**时，桥会把被引用消息前 2000 字注入提示词
  * （conversation-manager 的 replyToText 分支）—— 而页脚本来只是给人看的元信息，
  * 不该每轮都花掉几十个 token 去喂模型。
  *

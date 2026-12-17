@@ -8,6 +8,7 @@ import { BATCHABLE_MEDIA_TYPES, DedupCache, TextBatcher, batchCompatible, type B
 import type { FeishuTransport } from "./transport.js";
 import { createUserLimiter } from "./user-limiter.js";
 import { buildConversationKey } from "../session/conversation-key.js";
+import type { CardQuotes } from "../runtime/card-quotes.js";
 import type { DedupeStore } from "./dedupe-store.js";
 
 export interface PipelineStats {
@@ -45,6 +46,7 @@ export interface IntakeLedger {
 }
 
 export interface PipelineDeps {
+	cardQuotes?: CardQuotes;
 	config: BridgeConfig;
 	transport: FeishuTransport;
 	lastSent: LastSentCache;
@@ -69,10 +71,11 @@ export class InboundPipeline {
 	private batcher: TextBatcher;
 	private stats: PipelineStats = { total: 0, duplicate: 0, batched: 0, dropped: 0, dropsByReason: {}, dispatched: 0, recovered: 0 };
 	/** 被回复消息原文缓存：按 `quotedFetchTtlMs` 判命，容量按 `lastSentCacheSize` 封顶（与机器人消息缓存同量级）。 */
-	private quoteCache = new Map<string, { text: string; at: number }>();
+	private quoteCache = new Map<string, { text: string; at: number; conversationKey: string }>();
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private inFlight = new Set<Promise<void>>();
 	private stopping = false;
+	private readonly handling = new Set<string>();
 	/** 按人限流（`rateLimit.perUserPerMinute` > 0 时才生效）。 */
 	// 上限现读配置（`rateLimit` 是 live 字段，reload 后立即生效）
 	private readonly limiter = createUserLimiter({ perMinute: () => this.deps.config.rateLimit?.perUserPerMinute ?? 0 });
@@ -80,6 +83,10 @@ export class InboundPipeline {
 	constructor(private deps: PipelineDeps) {
 		this.dedup = deps.dedupeStore ?? new DedupCache(deps.config.dedupCacheSize);
 		this.batcher = new TextBatcher(() => deps.config.batch.textWindowMs);
+	}
+
+	hasInboundWork(): boolean {
+		return this.inFlight.size > 0 || this.timers.size > 0;
 	}
 
 	getStats(): PipelineStats {
@@ -106,6 +113,8 @@ export class InboundPipeline {
 	 * 窗口因此变空时连同定时器一起丢弃，并在待处理记录里落终态。
 	 */
 	cancelBatched(messageId: string): boolean {
+		this.quoteCache.delete(messageId);
+		this.deps.cardQuotes?.remove(messageId);
 		for (const [key, window] of this.batcher.entries()) {
 			const index = window.messageIds.indexOf(messageId);
 			if (index < 0) continue;
@@ -140,6 +149,17 @@ export class InboundPipeline {
 		this.dedup.markDone(messageId);
 	}
 
+	/** 观察只读准入和去重状态，不占用入站去重标记，也不触发申请、命令或模型。 */
+	async recoverHistory(msg: FeishuInboundMessage, mode: "observe" | "replay"): Promise<"gap" | "duplicate" | "skipped" | "replayed"> {
+		if (this.stopping || !this.deps.intake) return "skipped";
+		if (this.handling.has(msg.messageId) || this.deps.intake.has(msg.messageId) || this.dedup.isDone(msg.messageId)) return "duplicate";
+		if (!this.deps.config.allowChats.includes(msg.chatId) || !admit(this.deps.config, msg, true, false, this.deps.lastSent).ok) return "skipped";
+		if (!this.dedup.coversHistory(msg.ts)) return "skipped";
+		if (mode === "observe") return "gap";
+		await this.handle(msg);
+		return this.deps.intake.has(msg.messageId) || this.dedup.isDone(msg.messageId) ? "replayed" : "skipped";
+	}
+
 	/** 处理单条入站消息（transport 回调）。 */
 	handle(msg: FeishuInboundMessage): Promise<void> {
 		if (this.stopping) {
@@ -147,9 +167,18 @@ export class InboundPipeline {
 			this.deps.log?.("warn", "feishu.pipeline.drop_after_stop", { messageId: msg.messageId });
 			return Promise.resolve();
 		}
+		// 历史补收与实时推送可能在准入异步读取引用期间相遇。仍在处理的消息不是崩溃孤儿。
+		if (this.handling.has(msg.messageId)) {
+			this.stats.duplicate++;
+			return Promise.resolve();
+		}
+		this.handling.add(msg.messageId);
 		const task = this.handleOne(msg);
 		this.inFlight.add(task);
-		return task.finally(() => this.inFlight.delete(task));
+		return task.finally(() => {
+			this.handling.delete(msg.messageId);
+			this.inFlight.delete(task);
+		});
 	}
 
 	private async handleOne(msg: FeishuInboundMessage): Promise<void> {
@@ -313,7 +342,9 @@ export class InboundPipeline {
 		const atAll = !(this.deps.config.ignoreAtAll ?? true)
 			&& (msg.text.includes("@_all") || msg.text.includes("@all"));
 		const mentioned = msg.mentions.some((m) => m.isSelf) || atAll;
-		const replyToBot = Boolean(msg.replyToMessageId && this.deps.lastSent.has(msg.replyToMessageId));
+		const key = buildConversationKey(msg, this.deps.config);
+		const own = msg.replyToMessageId ? this.deps.cardQuotes?.get(msg.replyToMessageId) : undefined;
+		const replyToBot = Boolean(msg.replyToMessageId && this.deps.lastSent.has(msg.replyToMessageId) && (!own || own.conversationKey === key));
 		const verdict = admit(this.deps.config, msg, mentioned, replyToBot, this.deps.lastSent);
 		if (!verdict.ok) {
 			this.countDrop(verdict.reason);
@@ -355,12 +386,14 @@ export class InboundPipeline {
 		let replyToText = msg.replyToText;
 		if (msg.replyToMessageId && !replyToText) {
 			const cached = this.quoteCache.get(msg.replyToMessageId);
-			if (cached && Date.now() - cached.at < this.deps.config.quotedFetchTtlMs) {
+			if (own && own.conversationKey !== key) {
+				replyToText = "[无法获取被回复消息原文]";
+			} else if (!own && cached?.conversationKey === key && Date.now() - cached.at < this.deps.config.quotedFetchTtlMs) {
 				replyToText = cached.text;
 			} else {
-				const text = await this.deps.transport.getMessageText(msg.replyToMessageId);
+				const text = await this.deps.transport.getMessageText(msg.replyToMessageId, msg.chatId, own?.text);
 				replyToText = text ?? "[无法获取被回复消息原文]";
-				if (text) this.cacheQuote(msg.replyToMessageId, text);
+				if (text && !own) this.cacheQuote(msg.replyToMessageId, text, key);
 			}
 		}
 
@@ -372,14 +405,14 @@ export class InboundPipeline {
 	 * 过期项在命中时删除（而不是留着），并按容量淘汰最旧的 —— 长驻进程里「被回复过的消息」
 	 * 是持续增长的，没有上限时内存随使用时长线性上涨（一条长文可能有几十 KB）。
 	 */
-	private cacheQuote(messageId: string, text: string): void {
+	private cacheQuote(messageId: string, text: string, conversationKey: string): void {
 		const now = Date.now();
 		const ttl = this.deps.config.quotedFetchTtlMs;
 		for (const [key, entry] of this.quoteCache) {
 			if (now - entry.at >= ttl) this.quoteCache.delete(key);
 		}
 		this.quoteCache.delete(messageId);
-		this.quoteCache.set(messageId, { text, at: now });
+		this.quoteCache.set(messageId, { text, at: now, conversationKey });
 		const capacity = Math.max(1, this.deps.config.lastSentCacheSize);
 		while (this.quoteCache.size > capacity) {
 			const oldest = this.quoteCache.keys().next().value;

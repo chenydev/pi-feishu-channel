@@ -70,6 +70,9 @@ export class StreamingCard {
 	private streamingClosed = false;
 	/** 收尾阶段：此时 doWrite 不再用 pendingText 覆盖传入的最终文本。 */
 	private finalizing = false;
+	private uncertainFinal = false;
+	/** 最终写入可能已被飞书接受，调用方应保留待核查条目，不直接改发全文。 */
+	get needsReview(): boolean { return this.uncertainFinal; }
 	/** 写入链：保证同一卡片的 PUT 严格顺序（并发会导致空白卡片）。 */
 	private writeChain: Promise<void> = Promise.resolve();
 	// 埋点：卡片 API 累计耗时（判断卡片是不是瓶颈）
@@ -127,7 +130,7 @@ export class StreamingCard {
 				url: "/open-apis/im/v1/messages",
 				method: "POST",
 				params: target.threadId ? { receive_id_type: "thread_id" } : { receive_id_type: "chat_id" },
-				data: { receive_id: target.threadId ?? target.chatId, msg_type: "interactive", content },
+				data: { uuid: randomUUID(), receive_id: target.threadId ?? target.chatId, msg_type: "interactive", content },
 			});
 			let sent: unknown;
 			if (target.replyTo) {
@@ -137,7 +140,7 @@ export class StreamingCard {
 					sent = await this.deps.rawRequest({
 						url: `/open-apis/im/v1/messages/${target.replyTo}/reply`,
 						method: "POST",
-						data: { msg_type: "interactive", content, reply_in_thread: Boolean(target.threadId) },
+						data: { uuid: randomUUID(), msg_type: "interactive", content, reply_in_thread: Boolean(target.threadId) },
 					});
 					const code = (sent as { code?: number } | undefined)?.code;
 					if (isReplyFallbackCode(code)) sent = await create();
@@ -221,7 +224,8 @@ export class StreamingCard {
 				await this.flushText(`${finalText}\n\n${metrics}`);
 			}
 		}
-		if (!ok && this.cardId) {
+		if (ok) this.uncertainFinal = false;
+		if (!ok && this.cardId && !this.uncertainFinal) {
 			await this.bestEffortNote("⚠️ 卡片更新失败，完整回答见下条消息。");
 		}
 		this.finished = true;
@@ -292,7 +296,7 @@ export class StreamingCard {
 	 * 写一个 markdown 元素：流式模式下用 `/content`（有打字机效果）；
 	 * 流式模式被平台关闭后改用整组件替换，本次写入立即用新接口重试一次，不算失败。
 	 */
-	private async putElement(elementId: string, content: string, label: string): Promise<void> {
+	private async putElement(elementId: string, content: string, label: string, uuid = randomUUID()): Promise<void> {
 		if (!this.streamingClosed) {
 			try {
 				this.sequence += 1;
@@ -300,7 +304,7 @@ export class StreamingCard {
 					url: `/open-apis/cardkit/v1/cards/${this.cardId}/elements/${elementId}/content`,
 					method: "PUT",
 					// uuid 幂等键：飞书 cardkit 要求，且网络重试时不会重复应用同一段
-					data: { content, sequence: this.sequence, uuid: randomUUID() },
+					data: { content, sequence: this.sequence, uuid },
 				}), label);
 				return;
 			} catch (error) {
@@ -316,7 +320,7 @@ export class StreamingCard {
 		assertApiOk(await this.deps.rawRequest({
 			url: `/open-apis/cardkit/v1/cards/${this.cardId}/elements/${elementId}`,
 			method: "PUT",
-			data: { element: JSON.stringify(this.markdownElement(elementId, content)), sequence: this.sequence, uuid: randomUUID() },
+			data: { element: JSON.stringify(this.markdownElement(elementId, content)), sequence: this.sequence, uuid },
 		}), `${label} (replace)`);
 	}
 
@@ -370,21 +374,26 @@ export class StreamingCard {
 			const latest = this.pendingText ?? text;
 			if (latest.length > text.length) text = latest;
 		}
+		const uuid = randomUUID();
 		const attempts = this.finalizing ? 1 + FINAL_WRITE_RETRIES : 1;
 		for (let attempt = 1; attempt <= attempts; attempt++) {
 			const writeStart = this.now();
 			try {
-				await this.putElement(STREAM_ELEMENT_ID, this.window(text), "cardkit update");
+				await this.putElement(STREAM_ELEMENT_ID, this.window(text), "cardkit update", uuid);
 				this.lastFlushAt = this.now();
 				this.totalWriteMs += this.lastFlushAt - writeStart;
 				this.writeCount += 1;
 				this.consecutiveFailures = 0;
+				this.uncertainFinal = false;
 				this.deps.budget?.record({ ok: true });
 				return true;
 			} catch (error) {
 				const normalized = normalizeApiError(error);
 				this.deps.budget?.record({ errorClass: normalized.errorClass, retryAfterMs: normalized.retryAfterMs });
 				this.consecutiveFailures += 1;
+				if (this.finalizing && (normalized.errorClass === "network" || normalized.errorClass === "server")) {
+					this.uncertainFinal = true;
+				}
 				// 中间写入的可重试错误（限频/网络/5xx）只跳过这一次；连续失败或不可重试才判损坏。
 				// 收尾写入对可重试错误再试几次 —— 这一次写的是最终答案。
 				const retryable = normalized.retryable;

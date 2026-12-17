@@ -9,6 +9,9 @@ import type { SendOptions, SendResult } from "../types.js";
 import { feishuMessageTypeForMedia, isPreparedMedia, type PreparedDelivery, type PreparedMediaSend, type PreparedSend } from "./sender.js";
 import type { ValidatedArtifact } from "./artifact.js";
 
+// 飞书发送/回复 UUID 去重窗口为 1 小时，留 5 分钟给网络往返和时钟偏差。
+const SAFE_RETRY_MS = 55 * 60_000;
+
 export type OutboxKind = "final" | "error" | "notify" | "media";
 export type OutboxStatus = "pending" | "sending" | "sent" | "failed";
 export type OutboxErrorClass = "retryable" | "fatal";
@@ -28,6 +31,9 @@ export interface OutboxEntry {
 	updatedAt: number;
 	/** 最近一次开始发送的时刻（算投递耗时用；排队时间不算在内）。 */
 	lastAttemptAt?: number;
+	/** 第一次可能送达但未收到确认的时间。重试不会刷新这个窗口。 */
+	uncertainSince?: number;
+	needsReview?: boolean;
 	lastError?: string;
 	errorClass?: OutboxErrorClass;
 }
@@ -46,6 +52,8 @@ export interface OutboxStats {
 }
 
 export interface EnqueueOptions {
+	/** 卡片最终更新结果未知，备用正文只留待人工核对。 */
+	needsReview?: boolean;
 	dedupeKey: string;
 	laneKey: string;
 	kind: OutboxKind;
@@ -148,7 +156,10 @@ export class Outbox {
 			createdAt: now + index / 1_000,
 			updatedAt: now,
 		}));
-		for (const entry of added) this.addEntry(entry);
+		for (const entry of added) {
+			if (meta.needsReview) this.holdForReview(entry);
+			this.addEntry(entry);
+		}
 		try {
 			this.compactTerminalEntries();
 			this.persist();
@@ -198,6 +209,31 @@ export class Outbox {
 			}));
 	}
 
+	/** 管理员核实已送达。只接受唯一匹配的待核查条目，成功落盘后才清理附件。 */
+	confirmDelivered(prefix: string): boolean {
+		if (prefix.length < 8) return false;
+		const matches = [...this.entries.values()].filter((e) => e.needsReview && e.id.startsWith(prefix));
+		const entry = matches[0];
+		if (!entry || matches.length !== 1) return false;
+		const original = { ...entry };
+		entry.status = "sent";
+		entry.updatedAt = this.now();
+		delete entry.needsReview;
+		delete entry.uncertainSince;
+		delete entry.lastError;
+		delete entry.errorClass;
+		this.slimDelivered(entry);
+		try { this.persist(); } catch {
+			Object.assign(entry, original);
+			return false;
+		}
+		if (isPreparedMedia(original.request) && original.request.deleteAfterSend) {
+			try { unlinkSync(original.request.localPath); } catch { /* best effort */ }
+		}
+		this.deps.onChange?.();
+		return true;
+	}
+
 	/**
 	 * 重投永久失败的条目：重置尝试次数与退避，重新排进队列。
 	 *
@@ -210,9 +246,13 @@ export class Outbox {
 		for (const entry of this.entries.values()) {
 			if (entry.status !== "failed") continue;
 			// 按 id 前缀匹配：命令里手打完整 uuid 不现实，日志/列表给的是前 8 位
+			if (entry.needsReview && !wanted?.some((token) => token.length >= 8 && entry.id.startsWith(token) &&
+				[...this.entries.values()].filter((e) => e.status === "failed" && e.id.startsWith(token)).length === 1)) continue;
 			if (wanted && !wanted.some((token) => entry.id.startsWith(token))) continue;
 			entry.status = "pending";
 			entry.attempts = 0;
+			delete entry.needsReview;
+			delete entry.uncertainSince;
 			entry.nextRetryAt = this.now();
 			entry.lastError = undefined;
 			entry.errorClass = undefined;
@@ -233,7 +273,7 @@ export class Outbox {
 	}
 
 	hasDedupeKey(dedupeKey: string): boolean {
-		return this.entriesFor(dedupeKey).some((entry) => entry.status !== "failed");
+		return this.entriesFor(dedupeKey).some((entry) => entry.status !== "failed" || entry.needsReview);
 	}
 
 	/** 最近的永久失败条目（`/feishu status` 展示；只含元数据）。 */
@@ -337,6 +377,14 @@ export class Outbox {
 		}
 	}
 
+	private holdForReview(entry: OutboxEntry): void {
+		entry.status = "failed";
+		entry.needsReview = true;
+		entry.updatedAt = this.now();
+		entry.lastError = "待核查：送达结果未知，确认未送达后再按 ID 重投";
+		this.deps.log?.("warn", "feishu.outbox.needs_review", { envelopeId: entry.id, attempts: entry.attempts });
+	}
+
 	private async doDrainDue(): Promise<void> {
 		const now = this.now();
 		const active = [...this.entries.values()]
@@ -352,6 +400,10 @@ export class Outbox {
 		if (due.length === 0) return;
 
 		for (const entry of due) {
+			if (entry.uncertainSince !== undefined && (now < entry.uncertainSince || now - entry.uncertainSince >= SAFE_RETRY_MS)) {
+				this.holdForReview(entry);
+				continue;
+			}
 			entry.status = "sending";
 			entry.attempts += 1;
 			entry.updatedAt = now;
@@ -361,9 +413,15 @@ export class Outbox {
 		this.persist();
 
 		await Promise.all(due.map(async (entry) => {
+			if (entry.needsReview) return;
 			let result: SendResult;
 			try {
 				result = await this.deps.send(entry.request, (patch) => {
+					// 前一次可能已写入时，后续错误也不能让同一分片换新 UUID。
+					if (patch.fallbackRoute && entry.uncertainSince !== undefined) {
+						this.holdForReview(entry);
+						throw new Error("未确认原投递，禁止切换回退路径");
+					}
 					Object.assign(entry.request, patch);
 					entry.updatedAt = this.now();
 					this.persist();
@@ -372,11 +430,13 @@ export class Outbox {
 			} catch (error) {
 				result = { success: false, retryable: true, error: error instanceof Error ? error.message : String(error) };
 			}
+			if (entry.needsReview) return;
 			try { this.deps.onResult?.(result); } catch { /* 诊断回调不影响投递 */ }
 			entry.updatedAt = this.now();
 			if (result.success) {
 				this.recordLatency(entry);
 				entry.status = "sent";
+				delete entry.uncertainSince;
 				entry.lastError = undefined;
 				entry.errorClass = undefined;
 				this.deps.log?.("info", "feishu.outbox.delivered", { envelopeId: entry.id, conversationKey: entry.laneKey, attempts: entry.attempts });
@@ -388,7 +448,16 @@ export class Outbox {
 			}
 			entry.lastError = result.error ?? "unknown delivery error";
 			entry.errorClass = result.retryable === false ? "fatal" : "retryable";
-			if (entry.errorClass === "fatal" || entry.attempts >= this.maxAttempts) {
+			if (result.errorClass === "network" || result.errorClass === "server" || result.errorClass === "unknown" ||
+				/timeout|timed out|ECONNRESET|missing message_id/i.test(entry.lastError)) {
+				entry.uncertainSince ??= now;
+			}
+			const terminal = entry.errorClass === "fatal" || entry.attempts >= this.maxAttempts;
+			if (entry.uncertainSince !== undefined && (terminal || (entry.request.opts.editMessageId && !entry.request.fallbackRoute))) {
+				this.holdForReview(entry);
+				return;
+			}
+			if (terminal) {
 				entry.status = "failed";
 				this.deps.log?.("error", "feishu.outbox.failed", { envelopeId: entry.id, conversationKey: entry.laneKey, kind: entry.kind, attempts: entry.attempts, errorClass: entry.errorClass, lastError: entry.lastError });
 				try {
@@ -439,7 +508,11 @@ export class Outbox {
 			try {
 				const entry = JSON.parse(line) as OutboxEntry;
 				if (!entry?.id || !entry.request?.uuid || !entry.laneKey) continue;
-				if (entry.status === "sending") entry.status = "pending";
+				if (entry.status === "sending") {
+					entry.status = "pending";
+					entry.uncertainSince ??= entry.lastAttemptAt ?? entry.createdAt;
+					if (entry.request.opts.editMessageId && !entry.request.fallbackRoute) this.holdForReview(entry);
+				}
 				// 旧版本留下的已发送条目也裁掉正文（一次性迁移，下次落盘生效）
 				if (entry.status === "sent" && entry.payload?.content) this.slimDelivered(entry);
 				this.addEntry(entry);
@@ -452,10 +525,10 @@ export class Outbox {
 	private compactTerminalEntries(): void {
 		const cutoff = this.now() - this.maxTerminalAgeMs;
 		for (const entry of [...this.entries.values()]) {
-			if ((entry.status === "sent" || entry.status === "failed") && entry.updatedAt < cutoff) this.deleteEntry(entry);
+			if (!entry.needsReview && (entry.status === "sent" || entry.status === "failed") && entry.updatedAt < cutoff) this.deleteEntry(entry);
 		}
 		const terminal = [...this.entries.values()]
-			.filter((entry) => entry.status === "sent" || entry.status === "failed")
+			.filter((entry) => !entry.needsReview && (entry.status === "sent" || entry.status === "failed"))
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 		for (const entry of terminal.slice(this.maxTerminalEntries)) this.deleteEntry(entry);
 	}

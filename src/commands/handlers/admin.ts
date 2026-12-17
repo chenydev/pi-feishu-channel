@@ -4,7 +4,7 @@
  */
 import type { CommandHandler } from "../dispatch.js";
 import type { CommandServices } from "./services.js";
-import { formatTimeInZone, resolveFooterEnabled, resolvePaths, saveConfigFields } from "../../config.js";
+import { formatTimeInZone, resolvePaths, saveChatPolicy, saveConfigFields } from "../../config.js";
 import { reloadConfig } from "../../config/reload.js";
 import { ruleForChat } from "../../inbound/admit.js";
 import { buildDiagnosticsBundle, writeDiagnosticsBundle } from "../../runtime/diagnostics.js";
@@ -47,8 +47,14 @@ export function adminCommands(svc: CommandServices): Record<string, CommandHandl
 				reply([
 					`发送失败：共 ${total} 条（列出最近 ${failed.length} 条）`,
 					...failed.map((entry) => `- ${entry.id.slice(0, 8)} · ${entry.kind} → ${entry.chatId} · 尝试 ${entry.attempts} 次 · ${outboxErrorHint(entry.lastError)}`),
-					"重投：/feishu outbox retry <id 前缀|all>",
+					"重投：/feishu outbox retry <id 前缀|all>（all 跳过待核查）",
+					"待核查请先检查原会话，已送达用 /feishu outbox confirm <id 前缀>，未送达才按 ID 重投。",
 				].join("\n"));
+				return;
+			}
+			if (sub === "confirm") {
+				const id = args[1]?.toLowerCase();
+				reply(id && outbox.confirmDelivered(id) ? "已确认送达，不会重投。" : "确认失败，请检查待核查条目的唯一 ID 前缀（至少 8 位）和存储状态。");
 				return;
 			}
 			if (sub === "retry") {
@@ -58,26 +64,28 @@ export function adminCommands(svc: CommandServices): Record<string, CommandHandl
 				reply(count > 0 ? `已重新排队 ${count} 条（失败原因仍在时会再次失败，看日志 feishu.outbox.failed）。` : "没有匹配的失败条目（先 /feishu outbox list 看 id 前缀）。");
 				return;
 			}
-			reply("用法：/feishu outbox list | /feishu outbox retry <id 前缀|all>");
+			reply("用法：/feishu outbox list | /feishu outbox retry <id 前缀|all> | /feishu outbox confirm <id 前缀>");
 		},
 		"/feishu policy": ({ msg, args, isAdmin, reply }) => {
 			if (!isAdmin) { reply("仅管理员或应用归属人可修改群策略"); return; }
 			if (msg.chatType === "p2p") { reply("群策略只能在群聊或话题中修改"); return; }
 			const policy = args[0] as GroupPolicy | undefined;
 			if (!policy || !VALID_POLICIES.includes(policy)) { reply(`用法：/feishu policy <${VALID_POLICIES.join("|")}>`); return; }
-			if (!setChatPolicy(svc, msg.chatId, policy)) { reply("策略落盘失败，运行态未修改"); return; }
+			const result = setChatPolicy(svc, msg.chatId, policy);
+			if (!result.ok) { reply(chatPolicyWriteError(result.reason)); return; }
+			const migration = chatPolicyMigration(result.legacy, policy);
 			// allowlist / blacklist 靠 groupRules 里的名单生效，名单为空时策略等于全拒 / 全放：
 			// 回执只说「已设置」会让人以为限制已生效。
 			const rule = ruleForChat(svc.rt.config, msg.chatId);
 			if (policy === "allowlist" && (rule?.allowlist?.length ?? 0) === 0) {
-				reply(`已设置本群策略：allowlist\n注意：名单为空 = 现在**谁都触发不了**（管理员除外）。加人：config.json 的 groupRules["${msg.chatId}"].allowlist`);
+				reply(`已设置本群策略：allowlist\n注意：名单为空 = 现在**谁都触发不了**（管理员除外）。加人：config.json 的 groupRules["${msg.chatId}"].allowlist${migration}`);
 				return;
 			}
 			if (policy === "blacklist" && (rule?.blacklist?.length ?? 0) === 0) {
-				reply(`已设置本群策略：blacklist\n注意：名单为空 = 现在**谁都能触发**（等于不按名单限制）。加人：config.json 的 groupRules["${msg.chatId}"].blacklist`);
+				reply(`已设置本群策略：blacklist\n注意：名单为空 = 现在**谁都能触发**（等于不按名单限制）。加人：config.json 的 groupRules["${msg.chatId}"].blacklist${migration}`);
 				return;
 			}
-			reply(`已设置本群策略：${policy}`);
+			reply(`已设置本群策略：${policy}${migration}`);
 		},
 		"/feishu config": async ({ msg, args, isAdmin, reply }) => {
 			if (!isAdmin) { reply("仅管理员或应用归属人可重新读取配置"); return; }
@@ -142,13 +150,22 @@ function outboxErrorHint(error: string | undefined): string {
 export const VALID_POLICIES: readonly GroupPolicy[] = ["open", "mention", "disabled", "allowlist", "blacklist", "admin_only"];
 
 /** 设置单群策略（飞书与 TUI 共用；落盘失败回滚运行态 —— 两边语义一致）。 */
-export function setChatPolicy(svc: Pick<CommandServices, "rt">, chatId: string, policy: GroupPolicy): boolean {
-	const previous = svc.rt.config.groupPolicyByChat[chatId];
-	svc.rt.config.groupPolicyByChat[chatId] = policy;
-	if (saveConfigFields(svc.rt.homeDir, svc.rt.config, [`groupPolicyByChat.${chatId}`])) return true;
-	if (previous === undefined) delete svc.rt.config.groupPolicyByChat[chatId];
-	else svc.rt.config.groupPolicyByChat[chatId] = previous;
-	return false;
+export function setChatPolicy(svc: Pick<CommandServices, "rt">, chatId: string, policy: GroupPolicy): ReturnType<typeof saveChatPolicy> {
+	const { rt } = svc;
+	const result = saveChatPolicy(rt.homeDir, chatId, policy);
+	if (result.ok) {
+		delete rt.config.groupPolicyByChat[chatId];
+		rt.config.groupRules = { ...rt.config.groupRules, [chatId]: { ...rt.config.groupRules[chatId], policy } };
+	}
+	return result;
+}
+
+export function chatPolicyWriteError(reason: "env" | "write"): string {
+	return reason === "env" ? "环境变量管理该群策略，请更新环境变量后重启" : "策略落盘失败，运行态未修改";
+}
+
+export function chatPolicyMigration(legacy: GroupPolicy | undefined, policy: GroupPolicy): string {
+	return legacy === undefined ? "" : `\n旧群覆盖已备份，策略 ${legacy} → ${policy}。`;
 }
 
 /**
@@ -317,55 +334,22 @@ function approvalsCommand(svc: CommandServices, msg: FeishuInboundMessage, rest:
 	return [`已写入配置：审批模式 ${APPROVAL_MODE_LABEL[mode]}（全局，立即生效；其他会话的临时设置不受影响）`, ...notes].join("\n");
 }
 
-/**
- * `/feishu footer [on|off|reset] [-g]`：页脚是"给人看的元信息"，每个群的信息密度需求不同 ——
- * 交给该群管理员当场决定（存进 footerByChat），`-g` 改全局默认 footer.enabled（默认关）。
- */
 function footerCommand(svc: CommandServices, msg: FeishuInboundMessage, rest: string, isAdmin: boolean): string {
 	const { rt, log } = svc;
 	const { wantsGlobal, value } = splitGlobalFlag(rest);
 	const action = value.toLowerCase();
-	const usage = "用法：/feishu footer on|off 只改本会话；加 -g 改全局默认；/feishu footer reset 本会话改回跟随全局（仅管理员或应用归属人）。";
-	if (!action && !wantsGlobal) {
-		const state = resolveFooterEnabled(rt.config, msg.chatId);
-		return [
-			`本会话页脚：${state.enabled ? "开" : "关"}（${state.source === "chat" ? "本会话设置" : "跟随全局"}）；全局默认：${rt.config.footer.enabled ? "开" : "关"}`,
-			usage,
-		].join("\n");
-	}
-	const valid = wantsGlobal ? action === "on" || action === "off" : action === "on" || action === "off" || action === "reset";
-	if (!valid) return usage;
+	const usage = "用法：/feishu footer on|off（全局生效，仅管理员或应用归属人可修改）。";
+	if (!action && !wantsGlobal) return `全局页脚：${rt.config.footer.enabled ? "开" : "关"}\n${usage}`;
+	if (action !== "on" && action !== "off") return usage;
 	if (!isAdmin) return "仅管理员或应用归属人可修改页脚设置";
 
-	if (wantsGlobal) {
-		const wanted = action === "on";
-		const previous = rt.config.footer.enabled;
-		rt.config.footer = { ...rt.config.footer, enabled: wanted };
-		if (!saveConfigFields(rt.homeDir, rt.config, ["footer.enabled"])) {
-			rt.config.footer = { ...rt.config.footer, enabled: previous };
-			return "页脚设置落盘失败，运行态未修改";
-		}
-		log.info("feishu.footer.toggled", { scope: "global", enabled: wanted, operator: msg.senderId });
-		const overridden = Object.keys(rt.config.footerByChat ?? {}).length;
-		return `已${wanted ? "开启" : "关闭"}全局页脚（立即生效）。${overridden ? `有 ${overridden} 个会话单独设置过，不受影响；在那里用 /feishu footer reset 改回跟随全局。` : ""}`;
-	}
-
-	const previous = rt.config.footerByChat?.[msg.chatId];
-	const next = { ...(rt.config.footerByChat ?? {}) };
-	if (action === "reset") delete next[msg.chatId];
-	else next[msg.chatId] = action === "on";
-	rt.config.footerByChat = next;
-	if (!saveConfigFields(rt.homeDir, rt.config, [`footerByChat.${msg.chatId}`])) {
-		// 落盘失败就回滚运行态：否则重启后又变回去，用户以为设置没生效
-		const rollback = { ...next };
-		if (previous === undefined) delete rollback[msg.chatId];
-		else rollback[msg.chatId] = previous;
-		rt.config.footerByChat = rollback;
+	const enabled = action === "on";
+	const previous = rt.config.footer;
+	rt.config.footer = { ...previous, enabled };
+	if (!saveConfigFields(rt.homeDir, rt.config, ["footer.enabled"])) {
+		rt.config.footer = previous;
 		return "页脚设置落盘失败，运行态未修改";
 	}
-	log.info("feishu.footer.toggled", { scope: "chat", chatId: msg.chatId, enabled: action === "reset" ? null : action === "on", operator: msg.senderId });
-	if (action === "reset") return `本会话页脚改回跟随全局（当前${rt.config.footer.enabled ? "开" : "关"}）。`;
-	return action === "on"
-		? "已开启本会话页脚（模型/耗时/上下文/累计用量/费用）。用 /feishu footer off 可关闭。"
-		: "已关闭本会话页脚。用 /feishu footer on 可恢复；/feishu usage 仍可随时查看完整用量。";
+	log.info("feishu.footer.toggled", { scope: "global", enabled, operator: msg.senderId });
+	return `已${enabled ? "开启" : "关闭"}全局页脚（立即生效）。`;
 }

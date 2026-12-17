@@ -78,6 +78,15 @@ export class FakeFeishu {
 			if (parent.recalled) return this.fail(230011, "The message was withdrawn.");
 			return this.create(parent.chatId, String(data.msg_type), String(data.content), data.uuid as string | undefined, parent.id);
 		}
+		match = opts.method === "GET" ? /^\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(opts.url) : null;
+		if (match) {
+			const message = this.messages.get(match[1]);
+			if (!message) return this.fail(231003, "The message is not found");
+			return this.ok({ items: [{
+				message_id: message.id, chat_id: message.chatId, msg_type: message.msgType,
+				deleted: message.recalled, body: { content: message.content },
+			}] });
+		}
 		match = (opts.method === "PUT" || opts.method === "PATCH") ? /^\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(opts.url) : null;
 		if (match) {
 			const message = this.messages.get(match[1]);

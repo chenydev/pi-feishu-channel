@@ -56,6 +56,18 @@ test("重新读取配置：文件没变化时什么都不做；清空字段的�
 	});
 });
 
+test("重新读取配置：提问热加载等待时长和布局，有效期需重启", () => {
+	withHome((home, write) => {
+		write({ clarify: { ttlMs: 30_000, waitMs: 2_000 } });
+		const current = loadConfig(home, {});
+		write({ clarify: { ttlMs: 60_000, waitMs: 1_000, panels: false } });
+		const result = reloadConfig(home, current, {});
+		assert.deepEqual(result.applied, ["clarify.waitMs", "clarify.panels"]);
+		assert.deepEqual(result.restartRequired, ["clarify.ttlMs"]);
+		assert.deepEqual(current.clarify, { ttlMs: 30_000, waitMs: 1_000, panels: false });
+	});
+});
+
 test("重新读取配置：文件有错误时抛出带字段路径的错误，运行中的配置不动", () => {
 	withHome((home, write) => {
 		write({ progress: { mode: "new" } });
@@ -113,7 +125,7 @@ test("重新读取配置·命令：改了 config.json 后 reload，准入立即�
 		assert.ok(h.hasLog("feishu.config.reloaded"));
 
 		await h.message({ chatId: "oc_dm_other", sender: OTHER, text: "/feishu footer", chatType: "p2p" });
-		await h.waitForMessage("oc_dm_other", /本会话页脚/);
+		await h.waitForMessage("oc_dm_other", /全局页脚/);
 	});
 });
 

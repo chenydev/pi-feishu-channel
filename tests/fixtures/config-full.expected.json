@@ -99,9 +99,6 @@
     "showContext": true,
     "showSession": true
   },
-  "footerByChat": {
-    "oc_example_a": false
-  },
   "usage": {
     "balanceTtlMs": 300000,
     "snapshots": true,

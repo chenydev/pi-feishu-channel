@@ -39,6 +39,8 @@ export interface PreparedSend {
 	uuid: string;
 	contentFallbackUuid: string;
 	routeFallbackUuid: string;
+	/** 回退 POST 之前落盘，重试直接沿用该路由与 UUID。 */
+	fallbackRoute?: "plain" | "create" | "plainCreate" | "chat" | "editCreate";
 }
 
 export interface PreparedMediaSend extends ValidatedArtifact {
@@ -47,6 +49,8 @@ export interface PreparedMediaSend extends ValidatedArtifact {
 	opts: SendOptions;
 	uuid: string;
 	routeFallbackUuid: string;
+	/** 回退 POST 之前落盘，重试直接沿用该路由与 UUID。 */
+	fallbackRoute?: "plain" | "create" | "plainCreate" | "chat" | "editCreate";
 	uploadKey?: string;
 	uploadedAsFile?: boolean;
 }
@@ -187,7 +191,7 @@ export class Sender {
 		const inflight = this.sending.get(key);
 		if (inflight) return inflight; // 同内容并发去重（幂等辅助）
 
-		const p = isPreparedMedia(request) ? this.doSendMedia(request, checkpoint) : this.doSendPrepared(request);
+		const p = isPreparedMedia(request) ? this.doSendMedia(request, checkpoint) : this.doSendPrepared(request, checkpoint);
 		this.sending.set(key, p);
 		try {
 			const result = await p;
@@ -221,18 +225,25 @@ export class Sender {
 			}
 			const msgType = request.uploadedAsFile ? "file" : feishuMessageTypeForMedia(request.mediaType);
 			const content = JSON.stringify(request.mediaType === "image" ? { image_key: uploadKey } : { file_key: uploadKey });
-			let response = await this.rawSend(request.chatId, msgType, content, request.opts, request.uuid);
+			const fallback = async (fallbackRoute: "chat" | "create") => {
+				if (request.fallbackRoute !== fallbackRoute) {
+					checkpoint?.({ fallbackRoute });
+					request.fallbackRoute = fallbackRoute;
+				}
+				const opts = { ...request.opts, replyTo: undefined, threadId: fallbackRoute === "chat" ? undefined : request.opts.threadId };
+				return this.toResult(await this.rawSend(request.chatId, msgType, content, opts, request.routeFallbackUuid), true);
+			};
+			if (request.fallbackRoute === "chat" || request.fallbackRoute === "create") return await fallback(request.fallbackRoute);
+			const response = await this.rawSend(request.chatId, msgType, content, request.opts, request.uuid);
 			// 话题内不支持该消息类型（常见于语音，99992402）→ 退化为发到会话本身
 			if (request.opts.threadId && (response as SendResponse)?.code === 99992402) {
 				this.deps.log?.("warn", "feishu.sender.thread_media_fallback", { mediaType: request.mediaType });
-				response = await this.rawSend(request.chatId, msgType, content, { ...request.opts, replyTo: undefined, threadId: undefined }, request.routeFallbackUuid);
-				return this.toResult(response, true);
+				return await fallback("chat");
 			}
 			if (request.opts.replyTo && !responseSucceeded(response)) {
 				const code = (response as SendResponse)?.code;
 				if (code !== undefined && isReplyFallbackCode(code)) {
-					response = await this.rawSend(request.chatId, msgType, content, { ...request.opts, replyTo: undefined }, request.routeFallbackUuid);
-					return this.toResult(response, true);
+					return await fallback("create");
 				}
 			}
 			return this.toResult(response);
@@ -241,11 +252,20 @@ export class Sender {
 		}
 	}
 
-	private async doSendPrepared(request: PreparedSend): Promise<SendResult> {
+	private async doSendPrepared(request: PreparedSend, checkpoint?: DeliveryCheckpoint): Promise<SendResult> {
 		const { chatId, opts } = request;
 		try {
-			let msgType = request.msgType;
-			let payload = request.payload;
+			const selectRoute = (fallbackRoute: NonNullable<PreparedSend["fallbackRoute"]>) => {
+				checkpoint?.({ fallbackRoute });
+				request.fallbackRoute = fallbackRoute;
+			};
+			const plain = request.fallbackRoute === "plain" || request.fallbackRoute === "plainCreate";
+			let msgType = plain ? "text" as const : request.msgType;
+			let payload = plain ? request.plainTextPayload : request.payload;
+			if (request.fallbackRoute && request.fallbackRoute !== "plain") {
+				const target = { ...opts, editMessageId: undefined, replyTo: request.fallbackRoute === "editCreate" ? opts.replyTo : undefined };
+				return this.toResult(await this.rawSend(chatId, msgType, payload, target, request.routeFallbackUuid), true);
+			}
 			if (opts.editMessageId) {
 				try {
 					const edited = await this.rawEdit(opts.editMessageId, msgType, payload);
@@ -261,16 +281,20 @@ export class Sender {
 					if (!exhausted && code !== 404 && (code === undefined || !isReplyFallbackCode(code))) throw error;
 				}
 				this.deps.log?.("info", "feishu.sender.edit_fallback_create", { editMessageId: opts.editMessageId, chatId });
+				selectRoute("editCreate");
 				const fallbackOpts = { ...opts, editMessageId: undefined };
 				const fallback = await this.rawSend(chatId, msgType, payload, fallbackOpts, request.routeFallbackUuid);
 				return this.toResult(fallback, true);
 			}
-			let res = await this.rawSend(chatId, msgType, payload, opts, request.uuid);
+			let res = await this.rawSend(chatId, msgType, payload, opts, plain ? request.contentFallbackUuid : request.uuid);
 			// post 内容被 API 拒绝 → 降级 text 重发
-			if (request.msgType === "post" && !responseSucceeded(res)) {
+			if (msgType === "post" && !responseSucceeded(res)) {
 				const code = (res as SendResponse)?.code;
-				if (code && code !== 0 && /post|content|param/i.test((res as SendResponse)?.msg ?? "")) {
+				const message = (res as SendResponse)?.msg ?? "";
+				if (code && normalizeApiResponse(res).errorClass === "content_rejected" &&
+					/invalid|illegal|unsupported|malformed|不合法|格式错误/i.test(message) && /post|content|param/i.test(message)) {
 					this.deps.log?.("warn", "feishu.sender.post_fallback", { code, msg: (res as SendResponse)?.msg });
+					selectRoute("plain");
 					msgType = "text";
 					payload = request.plainTextPayload;
 					res = await this.rawSend(chatId, msgType, payload, opts, request.contentFallbackUuid);
@@ -281,6 +305,7 @@ export class Sender {
 				const code = (res as SendResponse)?.code;
 				if (code !== undefined && isReplyFallbackCode(code)) {
 					this.deps.log?.("warn", "feishu.sender.reply_fallback", { code, replyTo: opts.replyTo, chatId });
+					selectRoute(request.fallbackRoute === "plain" ? "plainCreate" : "create");
 					res = await this.rawSend(chatId, msgType, payload, { ...opts, replyTo: undefined }, request.routeFallbackUuid);
 					return this.toResult(res, true);
 				}

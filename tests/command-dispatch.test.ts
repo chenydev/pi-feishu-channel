@@ -153,8 +153,8 @@ test("管理类命令：群策略只有管理员能改，改动写入配置文�
 		assert.match(replies.at(-1) ?? "", /^用法/);
 		await send("/feishu policy admin_only", { senderId: "ou_admin" });
 		assert.equal(replies.at(-1), "已设置本群策略：admin_only");
-		assert.equal(rt.config.groupPolicyByChat.oc_g, "admin_only");
-		assert.equal(savedConfig().groupPolicyByChat.oc_g, "admin_only");
+		assert.equal(rt.config.groupRules.oc_g?.policy, "admin_only");
+		assert.equal(savedConfig().groupRules.oc_g.policy, "admin_only");
 	} finally { cleanup(); }
 });
 
@@ -209,7 +209,7 @@ test("/feishu policy：切到 allowlist / blacklist 但名单为空时必须说�
 		await send("/feishu policy allowlist", { senderId: "ou_admin" });
 		assert.match(replies.at(-1) ?? "", /已设置本群策略：allowlist/);
 		assert.match(replies.at(-1) ?? "", /谁都触发不了/, "空名单 = 全拒，回执不能只说已设置");
-		assert.equal(rt.config.groupPolicyByChat.oc_g, "allowlist");
+		assert.equal(rt.config.groupRules.oc_g?.policy, "allowlist");
 
 		await send("/feishu policy blacklist", { senderId: "ou_admin" });
 		assert.match(replies.at(-1) ?? "", /谁都能触发/, "空黑名单 = 全放");

@@ -279,7 +279,7 @@ test("回调处理：卡片回调超出预算先回 toast，算完用 PATCH 刷�
 	assert.ok(patch, "迟到的结果卡要 PATCH 上去");
 });
 
-test("引用原文：引用原文对 post 消息返回可读文本（不是原始 JSON）；卡片返回 undefined", async () => {
+test("引用原文：post 消息返回可读文本，只有 card_id 的卡片返回 undefined", async () => {
 	const fake = fakeSdk();
 	const instance = transport(fake.sdk);
 	await instance.start();
@@ -294,6 +294,33 @@ test("引用原文：引用原文对 post 消息返回可读文本（不是原�
 	assert.ok(text?.includes("本周完成了 A"), String(text));
 	assert.ok(!text?.includes("\"tag\""), "不能把 JSON 塞进提示词");
 	assert.equal(await instance.getMessageText("om_card"), undefined);
+});
+
+test("引用卡片：读取同一聊天中的卡片，拒绝跨聊天、撤回和查询失败", async () => {
+	const fake = fakeSdk();
+	const instance = transport(fake.sdk);
+	await instance.start();
+	const client = (instance as unknown as { client: { request: (opts: { url: string }) => Promise<unknown> } }).client;
+	const content = JSON.stringify({ title: "仓库告警", elements: [[{ tag: "text", text: "库存：不足" }]] });
+	let result: unknown;
+	client.request = async () => result;
+	const response = (overrides: Record<string, unknown> = {}) => ({
+		data: { items: [{ msg_type: "interactive", message_id: "om_card", chat_id: "oc_a", body: { content }, ...overrides }] },
+	});
+	result = response();
+	assert.equal(await instance.getMessageText("om_card", "oc_a"), "仓库告警\n库存：不足");
+	assert.equal(await instance.getMessageText("om_card", "oc_b", "本地卡片"), undefined);
+	for (const overrides of [{ chat_id: undefined }, { message_id: "om_wrong" }, { deleted: true }]) {
+		result = response(overrides);
+		assert.equal(await instance.getMessageText("om_card", "oc_a", "本地卡片"), undefined);
+	}
+	result = { ...response(), code: 230002 };
+	assert.equal(await instance.getMessageText("om_card", "oc_a", "本地卡片"), undefined);
+	result = response({ body: { content: JSON.stringify({ type: "card", data: { card_id: "card_1" } }) } });
+	assert.equal(await instance.getMessageText("om_card", "oc_a", "本地卡片"), "本地卡片");
+	assert.equal(await instance.getMessageText("om_card", undefined, "本地卡片"), undefined);
+	result = response({ msg_type: "text", body: { content: JSON.stringify({ text: "普通引用" }) } });
+	assert.equal(await instance.getMessageText("om_card", "oc_a", "本地卡片"), "普通引用");
 });
 
 test("语音时长：Ogg Opus 时长解析（最后一页 granule / 48k）", async () => {
@@ -414,6 +441,31 @@ test("transport：resolveUserName 过期刷新时更新 Map 插入顺序（LRU �
 		await instance.resolveUserName("ou_active");
 		const map = (instance as unknown as { userNames: Map<string, unknown> }).userNames;
 		assert.deepEqual([...map.keys()], ["ou_stale", "ou_active"]);
+	} finally {
+		await instance.stop();
+	}
+});
+
+test("transport：历史分页保留创建时间、话题和明确提及，排除已撤回、编辑、跨群、非用户及非文本", async () => {
+	const item = {
+		message_id: "om_history", chat_id: "oc_chat", msg_type: "text", create_time: "3456", thread_id: "thread_example",
+		body: { content: JSON.stringify({ text: "@_user_1 排查" }) },
+		sender: { id: "ou_sender", id_type: "open_id", sender_type: "user" },
+		mentions: [{ key: "@_user_1", id: "ou_bot", id_type: "open_id", name: "Bot" }],
+	};
+	const fake = fakeSdk([item, { ...item, deleted: true }, { ...item, updated: true }, { ...item, chat_id: "oc_other" },
+		{ ...item, sender: { ...item.sender, sender_type: "app" } }, { ...item, msg_type: "interactive" }]);
+	const instance = transport(fake.sdk);
+	await instance.start();
+	try {
+		const page = await instance.listChatHistory("oc_chat", 1_000, 10_000, 50, "page2");
+		assert.equal(page.messages.length, 1);
+		assert.equal(page.skipped, 5);
+		assert.equal(page.messages[0].ts, 3456);
+		assert.equal(page.messages[0].threadId, "thread_example");
+		assert.equal(page.messages[0].mentions[0].isSelf, true);
+		const params = fake.requests.find((r) => r.url === "/open-apis/im/v1/messages")?.params as Record<string, unknown>;
+		assert.equal(params.page_token, "page2");
 	} finally {
 		await instance.stop();
 	}

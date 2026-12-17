@@ -3,7 +3,7 @@
 # 配置参考
 
 配置文件是 `<home>/feishu-channel/config.json`。`<home>` 是环境变量 `FEISHU_CHANNEL_HOME` 指定的目录，没有设置时是 pi 的 agent 目录（通常是 `~/.pi/agent`）。
-完整示例见仓库根目录的 [config.example.json](../config.example.json)。
+首次部署的最小示例见仓库根目录的 [config.example.json](../config.example.json)。
 
 **自动启动开关不在配置文件里**：只有设了环境变量 `FEISHU_CHANNEL_ENABLED=1` 且以 `pi --mode rpc` 启动的进程才自动连飞书（默认关闭）。
 配置文件是本机所有 pi 进程共用的，区分不了哪个进程该连，所以用环境变量。其余进程可以用 `/feishu:start` 手动启动。
@@ -11,7 +11,7 @@
 - **文件里的字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
 - **环境变量优先于配置文件**：设置了表中的环境变量时，以环境变量为准（注意 shell 里残留的同名变量会静默覆盖配置文件）。
 - **启动时校验**：类型或取值不对时拒绝启动，并一次列出全部问题，例如 `配置无效：config.progress.mode：进度档位「quiet」无效（可选 off/new/all/verbose）`。
-- **改了以后**：「改后」列是「热加载」的字段，管理员发 `/feishu config reload` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的字段要重启进程，reload 不会应用它们，只在回执里列出来。归类在 `src/config/reload.ts`。
+- **改了以后**：「改后」列是「热加载」的字段，管理员发 `/feishu config reload` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的文件字段可在 pi 终端执行 `/feishu:restart`，环境变量变更需重启进程或重建容器，reload 不会应用它们，只在回执里列出来。归类在 `src/config/reload.ts`。
 - **拼错的字段不会报错**，但 `/feishu doctor` 的 `config_fields` 项会列出来。
 - 以 `_` 或 `$` 开头的键当注释用（如 `"_comment"`），不校验。
 - 时长字段的单位都是毫秒。
@@ -32,10 +32,10 @@
 |---|---|---|---|---|---|
 | `domain` | "feishu" \| "lark" | `"feishu"` | `FEISHU_DOMAIN` | 重启 | `feishu`（飞书）或 `lark`（Lark 国际版） |
 | `timezone` | string | `"Asia/Shanghai"` | `FEISHU_TIMEZONE` | 重启 | 面向用户显示时间用的时区（IANA 名，如 `Asia/Shanghai`）。优先级：环境变量 > 本字段 > 容器的 `TZ` > `Asia/Shanghai`；无效值会被跳过，不会导致启动失败 |
-| `groupPolicy` | "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" | `"mention"` | `FEISHU_GROUP_POLICY` | 热加载 | 群聊的默认触发策略：`mention` @ 机器人才响应；`open` 所有消息都响应；`disabled` 不响应群消息；`allowlist` / `blacklist` 按群规则里的名单；`admin_only` 只响应管理员 |
-| `groupPolicyByChat` | { [id]: "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" } | `{}` | `FEISHU_GROUP_POLICY_BY_CHAT`（JSON） | 热加载 | 按群覆盖触发策略（群 id → 策略），优先于 `groupPolicy`。新配置建议用 `groupRules` |
+| `groupPolicy` | "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" | `"mention"` | `FEISHU_GROUP_POLICY` | 热加载 | 群策略。通过准入名单后，`mention` 和 `open` 都由 `requireMention` 决定是否需要 @。另有 `disabled`、`allowlist`、`blacklist` 和 `admin_only` |
+| `groupPolicyByChat` | { [id]: "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" } | `{}` | `FEISHU_GROUP_POLICY_BY_CHAT`（JSON） | 热加载 | 旧版群策略覆盖，优先于 `groupRules`。新配置请用 `groupRules` |
 | `groupRules` | { [id]: 对象 } | `{}` | `FEISHU_GROUP_RULES`（JSON） | 热加载 | 按群的完整规则（群 id → 规则），字段见下表 |
-| `defaultGroupPolicy` | "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" | — |  | 热加载 | 没有群规则的群使用的策略；不设时用 `groupPolicy` |
+| `defaultGroupPolicy` | "open" \| "mention" \| "disabled" \| "allowlist" \| "blacklist" \| "admin_only" | — |  | 热加载 | 兼容旧版的默认群策略，优先于 `groupPolicy`。新配置只用 `groupPolicy` |
 | `allowChats` | string[] | `[]` | `FEISHU_ALLOW_CHATS`（逗号分隔） | 热加载 | 允许使用机器人的群 id。**空数组 = 拒绝所有群** |
 | `allowUsers` | string[] | `[]` | `FEISHU_ALLOW_USERS`（逗号分隔） | 热加载 | 允许私聊机器人的用户 open_id。**空数组 = 拒绝所有私聊**；管理员与应用归属人始终可以私聊 |
 | `allowUsersAllGroups` | string[] | `[]` | `FEISHU_ALLOW_USERS_ALL_GROUPS`（逗号分隔） | 热加载 | 在所有群里都能使用机器人的用户 open_id，不受 `allowChats` 和群名单限制，群里其他人照旧。不放开私聊；群策略 `disabled` / `admin_only` / `blacklist` 仍然生效 |
@@ -52,7 +52,6 @@
 | `queueNotice` | boolean | `true` |  | 热加载 | 忙碌时排队的消息回复一次「已排队」（同一会话 10 秒内只提示一次）；工具执行超过 1 分钟时收到的消息回复一次正在做什么（5 分钟内只提示一次） |
 | `userPrompts` | { [id]: string } | — |  | 热加载 | 私聊的个人提示词（open_id → 提示词）；在私聊里用 `/feishu prompt set` 设置 |
 | `statusHeartbeatMs` | number | `30000`（30 秒） |  | 重启 | `status.json` 的刷新间隔（毫秒；0 = 不定时刷新） |
-| `footerByChat` | { [id]: boolean } | `{}` |  | 热加载 | 按群开关页脚（群 id → 是否显示），优先于 `footer.enabled`；在群里用 `/feishu footer on\|off` 设置 |
 | `sessionDir` | string | `"sessions/feishu"` |  | 重启 | 保留字段，目前不生效：会话文件固定在运行时目录的 `sessions/` 下 |
 | `debug` | boolean | `false` | `FEISHU_DEBUG` | 热加载 | 输出调试日志 |
 | `lastSentCacheSize` | number | `64` |  | 重启 | 记住最近多少条机器人发出的消息（判断「是不是在回复机器人」） |
@@ -75,6 +74,13 @@
 | `groupRules.<id>.tools` | "readonly" \| "standard" \| "full" \| string[] | — |  | 热加载 | 这个群里 agent 可用的工具：`readonly`（只读工具：read/grep/find/ls/网页搜索等）、`standard`（除 bash 以外的全部工具）、`full`（全部工具），或工具名数组 |
 | `groupRules.<id>.dailyBudgetUsd` | number | — |  | 热加载 | 这个群每天的费用上限（美元）。用尽后当天不再接新任务（进行中的不打断）；也可以用 `/feishu budget` 设置 |
 | `groupRules.<id>.sessionsPerUser` | boolean | — |  | 热加载 | 这个群里每个人各用一个独立会话（`true`）还是全群共用一个（`false`）；不设时跟随 `groupSessionsPerUser`。几个人在同一个群里各做各的事时设为 `true` |
+
+## `historyRecovery`：断线恢复后检查最近 5 分钟的消息，每群最多 3 页，每页 50 条
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
+| `historyRecovery.mode` | "off" \| "observe" \| "replay" | `"off"` |  | 重启 | 关闭、仅观察缺口或回放明确 @ 机器人的群文本 |
+| `historyRecovery.chatIds` | string[] | `[]` |  | 重启 | 指定最多 20 个已知且在 allowChats 中的群，空列表不补收 |
 
 ## `batch`：连续消息合并
 
@@ -187,7 +193,7 @@
 
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
-| `clarify.ttlMs` | number | `86400000`（24 小时） |  | 热加载 | `feishu_ask` 提问卡片的有效期（毫秒；0 = 不设上限）。同一会话发出新提问或 /new 时旧卡也会失效 |
+| `clarify.ttlMs` | number | `86400000`（24 小时） |  | 重启 | `feishu_ask` 提问卡片的有效期（毫秒；0 = 不设上限）。同一会话发出新提问或 /new 时旧卡也会失效 |
 | `clarify.waitMs` | number | `60000`（1 分钟） |  | 热加载 | `feishu_ask` 发出卡片后等用户作答多久（毫秒；0 = 不等，纯异步）。等到就作为工具结果返回，模型在同一轮继续；超时只告诉模型「还没答」，卡片保持可点。模型可用 `waitSeconds` 按次覆盖（最多 10 分钟，本字段更大时以本字段为准）；都会短于 `runToolIdleTimeoutMs` |
 | `clarify.panels` | boolean | `true` |  | 热加载 | 把每道题收进可折叠面板（飞书客户端 ≥ 7.9；低版本会显示「升级客户端」占位，此时改成 `false` 用平铺布局） |
 
@@ -247,7 +253,7 @@
 
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
-| `footer.enabled` | boolean | `false` |  | 热加载 | 在最终回答末尾显示页脚（模型、耗时、token、上下文、费用） |
+| `footer.enabled` | boolean | `false` |  | 热加载 | 全局开关，控制所有群聊与私聊是否在最终回答末尾显示页脚（模型、耗时、token、上下文、费用） |
 | `footer.showCost` | boolean | `true` |  | 热加载 | 页脚显示费用（美元） |
 | `footer.showCny` | boolean | `true` |  | 热加载 | 页脚显示折算的人民币 |
 | `footer.showContext` | boolean | `true` |  | 热加载 | 页脚显示上下文占用 |

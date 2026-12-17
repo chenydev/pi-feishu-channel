@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 import { atList, buildAccessNoticeCard, buildAllowChatCard, buildResultCard, buildWelcomeCard } from "../commands/cards.js";
 import { resolvePaths, saveConfigFields } from "../config.js";
 import type { FeatureHost } from "../features/feature.js";
-import { effectiveAdmins } from "../inbound/admit.js";
+import { effectiveAdmins, policyForChat } from "../inbound/admit.js";
 import type { LifecycleEvent } from "../inbound/transport.js";
 import { accessApproverHint, accessApprovers, canApproveAccess } from "../runtime/admin-roles.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
@@ -108,7 +108,7 @@ export class PlatformEvents {
 				this.log.info("feishu.onboarding.bot_added", { chatId: event.chatId, operator: event.operatorOpenId ?? null });
 				if (this.rt.config.allowChats.includes(event.chatId)) {
 					if (this.rt.config.onboarding?.welcome === false || !this.rt.transport) return;
-					const policy = this.rt.config.groupRules[event.chatId]?.policy ?? this.rt.config.groupPolicyByChat[event.chatId] ?? this.rt.config.defaultGroupPolicy ?? this.rt.config.groupPolicy;
+					const policy = policyForChat(this.rt.config, event.chatId);
 					const trigger = policy === "open" ? "直接发消息即可" : policy === "admin_only" ? "仅管理员 @ 我" : policy === "disabled" ? "本群已停用" : "在群里 @ 我";
 					try {
 						await this.rt.transport.sendCard(event.chatId, buildWelcomeCard({ botName: this.rt.transport.getBotIdentity().name, trigger, ctx: { chatType: "group" } }));

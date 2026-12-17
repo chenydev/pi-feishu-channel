@@ -7,8 +7,10 @@
  *
  * 与 `transport.ts` 的 WS 长连生命周期及事件分发解耦。
  */
+import { randomUUID } from "node:crypto";
 import { apiErrorCode, assertApiOk, isReplyFallbackCode } from "../outbound/api-errors.js";
 import type { BotIdentity, FeishuInboundMessage, ResourceRef } from "../types.js";
+import { UNREADABLE_CARD_TEXT } from "./card-text.js";
 import { normalizeFeishuMessage } from "./normalize.js";
 import type { LarkSdkClient, TransportDeps } from "./transport.js";
 
@@ -26,24 +28,33 @@ export interface TransportRestHost {
  * 任意消息类型都走 normalize（post/合并转发/分享群名片/卡片都转成可读文本），
  * 不再把 post 的原始 JSON 塞进提示词。
  */
-export async function fetchQuotedMessageText(host: TransportRestHost, messageId: string): Promise<string | undefined> {
+export async function fetchQuotedMessageText(
+	host: TransportRestHost,
+	messageId: string,
+	expectedChatId?: string,
+	ownCardText?: string,
+): Promise<string | undefined> {
 	try {
 		const res = (await host.authedRequest({ url: `/open-apis/im/v1/messages/${messageId}`, method: "GET" })) as Record<string, unknown>;
+		assertApiOk(res, "get quoted message");
 		const data = (res?.data ?? res) as Record<string, unknown>;
 		const items = Array.isArray(data?.items) ? (data.items as Array<Record<string, unknown>>) : undefined;
 		const msg = (items?.[0] ?? data?.message ?? data) as Record<string, unknown> | undefined;
-		if (!msg) return undefined;
+		if (!msg || msg.deleted === true) return undefined;
+		if (expectedChatId !== undefined && msg.chat_id !== expectedChatId) return undefined;
+		if (typeof msg.message_id === "string" && msg.message_id !== messageId) return undefined;
 		// 实测（2026-09-02）：content 在 body.content（嵌套 JSON），顶层 content 缺失
 		const body = (msg.body ?? {}) as Record<string, unknown>;
 		const content = typeof msg.content === "string" ? msg.content : typeof body.content === "string" ? body.content : undefined;
+		let messageType = typeof msg.msg_type === "string" ? msg.msg_type : typeof msg.message_type === "string" ? msg.message_type : "text";
+		if (messageType !== "interactive" && content) {
+			try {
+				if (JSON.parse(content)?.type === "card") messageType = "interactive";
+			} catch { /* 非 JSON 内容交给 normalize */ }
+		}
+		// CardKit 可能只返回 card_id。先完成飞书侧可读性校验，再使用本地已送达的正文。
+		if (messageType === "interactive" && expectedChatId && ownCardText?.trim()) return ownCardText;
 		if (!content) return undefined;
-		const messageType = typeof msg.msg_type === "string" ? msg.msg_type : typeof msg.message_type === "string" ? msg.message_type : "text";
-		// 卡片消息：正文在卡片里，从 API 拿不到（只拿到 card_id 引用）。
-		// 返回 undefined 让上层给一句短提示，而不是把卡片 JSON 整块喂进提示词。
-		try {
-			const parsed = JSON.parse(content) as Record<string, unknown>;
-			if (parsed.type === "card") return undefined;
-		} catch { /* 非 JSON 内容交给 normalize */ }
 		const normalized = normalizeFeishuMessage({
 			messageId,
 			chatId: typeof msg.chat_id === "string" ? msg.chat_id : "",
@@ -55,7 +66,7 @@ export async function fetchQuotedMessageText(host: TransportRestHost, messageId:
 			bot: host.botIdentity,
 		});
 		const text = normalized.text.trim();
-		return text || undefined;
+		return text && text !== UNREADABLE_CARD_TEXT ? text : undefined;
 	} catch (err) {
 		host.log?.("warn", "feishu.transport.quote_fetch_failed", {
 			messageId,
@@ -78,7 +89,8 @@ export async function fetchChatHistory(
 	startTimeMs: number,
 	endTimeMs: number,
 	limit = 50,
-): Promise<{ messages: FeishuInboundMessage[]; hasMore: boolean }> {
+	pageToken?: string,
+): Promise<{ messages: FeishuInboundMessage[]; hasMore: boolean; pageToken?: string; skipped?: number }> {
 	const res = (await host.authedRequest({
 		url: "/open-apis/im/v1/messages",
 		method: "GET",
@@ -89,17 +101,21 @@ export async function fetchChatHistory(
 			start_time: String(Math.floor(startTimeMs / 1000)),
 			end_time: String(Math.ceil(endTimeMs / 1000)),
 			sort_type: "ByCreateTimeDesc",
+			...(pageToken ? { page_token: pageToken } : {}),
 			// 接口单页上限 50；超出时按倒序保留最新的（`hasMore` 会告诉调用方被截断了）
 			page_size: Math.max(1, Math.min(50, limit)),
 		},
 	})) as Record<string, unknown>;
 	const data = (res.data ?? res) as Record<string, unknown>;
+	assertApiOk(res, "list chat history");
 	const items = Array.isArray(data.items) ? data.items as Array<Record<string, unknown>> : [];
 	const hasMore = data.has_more === true;
 	const output: FeishuInboundMessage[] = [];
 	for (const item of items.slice(0, limit)) {
 		const body = (item.body ?? {}) as Record<string, unknown>;
 		const sender = (item.sender ?? {}) as Record<string, unknown>;
+		if (item.deleted || item.updated || item.chat_id !== chatId || sender.sender_type !== "user" ||
+			sender.id_type !== "open_id" || item.msg_type !== "text" || (item.chat_type && item.chat_type !== "group")) continue;
 		const rawSenderId = sender.id ?? sender.sender_id ?? {};
 		const idType = typeof sender.id_type === "string" ? sender.id_type : "open_id";
 		const senderId = typeof rawSenderId === "string" ? { [idType]: rawSenderId } : rawSenderId as Record<string, unknown>;
@@ -116,11 +132,11 @@ export async function fetchChatHistory(
 			threadId: typeof item.thread_id === "string" ? item.thread_id : undefined,
 			bot: host.botIdentity,
 		});
-		if (normalized) output.push(normalized);
+		if (normalized) output.push({ ...normalized, ts: Number(item.create_time) });
 	}
 	// 倒序取回、翻成升序交给调用方：补收按时间顺序处理
 	output.reverse();
-	return { messages: output, hasMore };
+	return { messages: output, hasMore, pageToken: typeof data.page_token === "string" ? data.page_token : undefined, skipped: items.length - output.length };
 }
 
 export async function downloadMessageResource(
@@ -184,7 +200,7 @@ export async function sendUserMessage(
 	const response = await host.rawRequest({
 		url: "/open-apis/im/v1/messages", method: "POST",
 		params: { receive_id_type: "open_id" },
-		data: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
+		data: { uuid: randomUUID(), receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
 	});
 	assertApiOk(response, "send to user");
 	const data = (response as { data?: { message_id?: string; chat_id?: string } }).data;
@@ -245,14 +261,14 @@ export async function sendInteractiveCard(
 	const create = () => host.rawRequest({
 		url: "/open-apis/im/v1/messages", method: "POST",
 		params: opts.threadId ? { receive_id_type: "thread_id" } : { receive_id_type: "chat_id" },
-		data: { receive_id: opts.threadId ?? chatId, msg_type: "interactive", content },
+		data: { uuid: randomUUID(), receive_id: opts.threadId ?? chatId, msg_type: "interactive", content },
 	});
 	let response: unknown;
 	if (opts.replyTo) {
 		try {
 			response = await host.rawRequest({
 				url: `/open-apis/im/v1/messages/${opts.replyTo}/reply`, method: "POST",
-				data: { msg_type: "interactive", content, reply_in_thread: Boolean(opts.threadId) },
+				data: { uuid: randomUUID(), msg_type: "interactive", content, reply_in_thread: Boolean(opts.threadId) },
 			});
 			if (isReplyFallbackCode((response as { code?: number } | undefined)?.code)) response = await create();
 		} catch (error) {

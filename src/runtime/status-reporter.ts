@@ -6,6 +6,7 @@ import { describeApprovalMode, globalApprovalMode } from "../approval/mode.js";
 import { psLinkStatus } from "../approval/pi-permission-system.js";
 import { formatTimeInZone, resolvePaths } from "../config.js";
 import { enabledFeatures } from "../features/switches.js";
+import { policyForChat } from "../inbound/admit.js";
 import type { BridgeRuntime } from "./bridge-runtime.js";
 import type { BridgeLogger } from "./logger.js";
 import { writeStatus } from "./status-store.js";
@@ -115,6 +116,9 @@ export class StatusReporter {
 	text(): string {
 		const { rt } = this.deps;
 		this.update();
+		const overrideIds = new Set([...Object.keys(rt.config.groupPolicyByChat),
+			...Object.keys(rt.config.groupRules).filter((id) => rt.config.groupRules[id]?.policy !== undefined)]);
+		const overrides = Object.fromEntries([...overrideIds].map((id) => [id, policyForChat(rt.config, id)]));
 		const lines = [
 			`连接: ${rt.status.connState}（重连 ${rt.status.reconnectCount} 次，近 5 分钟 ${rt.status.reconnectsLast5m ?? 0} 次）`,
 			`bot: ${rt.status.botName ?? "?"} (${rt.status.botOpenId ?? "?"})`,
@@ -124,8 +128,8 @@ export class StatusReporter {
 			`outbox: pending ${rt.status.outbox.pending} / sending ${rt.status.outbox.sending} / sent ${rt.status.outbox.sent} / failed ${rt.status.outbox.failed} / lanes ${rt.status.outbox.lanes} / oldest ${Math.round(rt.status.outbox.oldestAgeMs / 1000)}s`,
 			`消息: 总 ${rt.status.messageTotal} / 丢弃 ${rt.status.messageDropped}`,
 			`补收: ${rt.status.compensatedMessages} / 错误 ${rt.status.compensationErrors} / 窗口截断 ${rt.status.compensationTruncated}`,
-			`策略: 全局 ${rt.config.groupPolicy}${Object.keys(rt.config.groupPolicyByChat).length ? `，覆盖 ${JSON.stringify(rt.config.groupPolicyByChat)}` : ""}`,
-			`群白名单: ${rt.config.allowChats.length ? rt.config.allowChats.join(", ") : "（全部群按策略）"}`,
+			`策略: 全局 ${policyForChat(rt.config)}${overrideIds.size ? `，覆盖 ${JSON.stringify(overrides)}` : ""}`,
+			`群白名单: ${rt.config.allowChats.length ? rt.config.allowChats.join(", ") : "（未放行任何群，跨群特许用户另计）"}`,
 		];
 		// 预算/熔断状态（限流冷却时显示恢复时间，明确 final 不受影响）
 		const budget = rt.convManager?.budgetSnapshot();

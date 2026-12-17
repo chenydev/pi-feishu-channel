@@ -38,6 +38,7 @@ export interface ConversationManagerDeps {
 	resourceResolver?: Pick<ResourceResolver, "resolve">;
 	/** 本 bot 最近已发消息缓存（回复"自己消息"判定，hermes reply_to_is_own_message 等价）。 */
 	lastSent?: { has(messageId: string): boolean };
+	onCardDelivered?: (id: string, conversationKey: string, text: string) => void;
 	/** 处理中表情（reaction）能力：入队时添加、回复发出后撤回。 */
 	reactions?: {
 		add(messageId: string, emoji: string): Promise<string | undefined>;

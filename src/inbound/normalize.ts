@@ -5,6 +5,7 @@
  * 参考 hermes feishu adapter normalize 系列函数。
  */
 import type { BotIdentity, FeishuInboundMessage, FeishuMentionRef, InboundMsgType, ResourceRef } from "../types.js";
+import { extractCardText, UNREADABLE_CARD_TEXT } from "./card-text.js";
 
 export const MSG_TYPE_MAP: Record<string, InboundMsgType> = {
 	text: "text",
@@ -343,7 +344,7 @@ export function normalizeFeishuMessage(input: NormalizeInput): FeishuInboundMess
 			break;
 		}
 		case "interactive": {
-			text = input.content || "[卡片]";
+			text = extractCardText(rawContent) ?? UNREADABLE_CARD_TEXT;
 			break;
 		}
 		default:

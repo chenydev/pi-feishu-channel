@@ -12,6 +12,7 @@ const base = (): BridgeConfig => structuredClone(DEFAULT_CONFIG);
 
 /** 每个开关「打开」时的最小配置改动。 */
 const TURN_ON: Record<string, (c: BridgeConfig) => void> = {
+	historyRecovery: (c) => { c.historyRecovery = { mode: "observe", chatIds: ["oc_example"] }; },
 	cron: (c) => { c.cron = { enabled: true }; },
 	alerts: (c) => { c.alerts = { enabled: true }; },
 	stt: (c) => { c.stt = { provider: "openai", endpoint: "http://stt.invalid/v1" }; },

@@ -12,7 +12,6 @@ import { sanitizeCommand } from "../outbound/progress-render.js";
 import { ProgressTracker } from "./progress-tracker.js";
 import { LiveChannel, SerialWriter } from "../outbound/live-channel.js";
 import { type createRunMetrics, elapsedMs as metricsElapsedMs, renderFooter } from "../outbound/run-metrics.js";
-import { resolveFooterEnabled } from "../config.js";
 import { cnyPerUsdForModel } from "../outbound/deepseek-usage.js";
 import type { UsageSnapshot } from "../commands/usage-card.js";
 import { RateBudget } from "../runtime/rate-budget.js";
@@ -651,8 +650,7 @@ export class ConversationManager {
 	 */
 	private footerFor(metrics: ReturnType<typeof createRunMetrics>, sess: BridgeSession): string {
 		const footerCfg = this.deps.config.footer;
-		// 群级开关优先（管理员可用 /feishu footer off 当场关掉本群页脚）
-		if (!resolveFooterEnabled(this.deps.config, sess.chatId).enabled) return "";
+		if (!this.deps.config.footer.enabled) return "";
 		try {
 			const stats = footerCfg.showSession === false ? undefined : sessionUsageStats(sess.agent);
 			return renderFooter(metrics, {

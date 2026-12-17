@@ -1,0 +1,24 @@
+{
+  "schema": "llmdoc.meta/v4",
+  "baseline": {
+    "surfaceDigest": "sha256:4f04896ada1e363a39e246950bee8476596d6e5095df0eb2a227fb6aa27b887e",
+    "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f",
+    "verifiedAt": "2026-12-17T14:05:58.237Z"
+  },
+  "documents": {
+    "roadmap/adopt.mdx": {
+      "codeDigest": "sha256:cce74e0d3643fe3678f46811aa28d903a6d62b2f7a0a495e7afe8095e52908ff",
+      "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f"
+    },
+    "roadmap/simplify.mdx": {
+      "codeDigest": "sha256:fa46b80a2927a3d1bdb040d9c2080d90aa57d17f42ef2f882746b3cc06edfa77",
+      "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f"
+    }
+  },
+  "convergence": {
+    "capturedAt": "2026-12-17T12:02:09Z",
+    "source": "init",
+    "documentCount": 2,
+    "totalEstimatedTokens": 7
+  }
+}

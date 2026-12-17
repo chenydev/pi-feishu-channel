@@ -85,6 +85,14 @@ export class DedupeStore {
 		return at !== undefined && this.now() - at <= this.options.ttlMs;
 	}
 
+	/** 已完成标记可能过期或被容量淘汰时，历史消息不能再安全地自动执行。 */
+	coversHistory(ts: number): boolean {
+		const now = this.now();
+		if (!Number.isFinite(ts) || ts > now || now - ts >= this.options.ttlMs) return false;
+		const oldest = this.done.values().next().value;
+		return this.done.size < this.options.capacity || (oldest !== undefined && ts > oldest);
+	}
+
 	size(): number {
 		return this.seen.size;
 	}

@@ -60,10 +60,14 @@ export const fileConfigSchema = z.object({
 	botName: m(str, "机器人名称。启动时查询，不用填", { runtime: true }),
 	timezone: m(str, "面向用户显示时间用的时区（IANA 名，如 `Asia/Shanghai`）。优先级：环境变量 > 本字段 > 容器的 `TZ` > `Asia/Shanghai`；无效值会被跳过，不会导致启动失败", { env: "FEISHU_TIMEZONE" }),
 
-	groupPolicy: m(groupPolicy, "群聊的默认触发策略：`mention` @ 机器人才响应；`open` 所有消息都响应；`disabled` 不响应群消息；`allowlist` / `blacklist` 按群规则里的名单；`admin_only` 只响应管理员", { env: "FEISHU_GROUP_POLICY" }),
-	groupPolicyByChat: m(z.record(z.string(), groupPolicy), "按群覆盖触发策略（群 id → 策略），优先于 `groupPolicy`。新配置建议用 `groupRules`", { env: "FEISHU_GROUP_POLICY_BY_CHAT" }),
+	groupPolicy: m(groupPolicy, "群策略。通过准入名单后，`mention` 和 `open` 都由 `requireMention` 决定是否需要 @。另有 `disabled`、`allowlist`、`blacklist` 和 `admin_only`", { env: "FEISHU_GROUP_POLICY" }),
+	groupPolicyByChat: m(z.record(z.string(), groupPolicy), "旧版群策略覆盖，优先于 `groupRules`。新配置请用 `groupRules`", { env: "FEISHU_GROUP_POLICY_BY_CHAT" }),
 	groupRules: m(z.record(z.string(), groupRule), "按群的完整规则（群 id → 规则），字段见下表", { env: "FEISHU_GROUP_RULES" }),
-	defaultGroupPolicy: m(groupPolicy, "没有群规则的群使用的策略；不设时用 `groupPolicy`"),
+	defaultGroupPolicy: m(groupPolicy, "兼容旧版的默认群策略，优先于 `groupPolicy`。新配置只用 `groupPolicy`"),
+	historyRecovery: m(z.object({
+		mode: m(choice(["off", "observe", "replay"], "断线补收模式"), "关闭、仅观察缺口或回放明确 @ 机器人的群文本", { default: '"off"' }),
+		chatIds: m(strList.max(20), "指定最多 20 个已知且在 allowChats 中的群，空列表不补收", { default: "[]" }),
+	}).partial(), "断线恢复后检查最近 5 分钟的消息，每群最多 3 页，每页 50 条"),
 	allowChats: m(strList, "允许使用机器人的群 id。**空数组 = 拒绝所有群**", { env: "FEISHU_ALLOW_CHATS" }),
 	allowUsers: m(strList, "允许私聊机器人的用户 open_id。**空数组 = 拒绝所有私聊**；管理员与应用归属人始终可以私聊", { env: "FEISHU_ALLOW_USERS" }),
 	allowUsersAllGroups: m(strList, "在所有群里都能使用机器人的用户 open_id，不受 `allowChats` 和群名单限制，群里其他人照旧。不放开私聊；群策略 `disabled` / `admin_only` / `blacklist` 仍然生效", { env: "FEISHU_ALLOW_USERS_ALL_GROUPS" }),
@@ -193,13 +197,12 @@ export const fileConfigSchema = z.object({
 		printStep: m(nonNegative, "打字机效果：每次上屏的字数。飞书平台默认 1（500 字要播 35 秒）"),
 	}).partial(), "流式卡片（默认关闭）"),
 	footer: m(z.object({
-		enabled: m(bool, "在最终回答末尾显示页脚（模型、耗时、token、上下文、费用）"),
+		enabled: m(bool, "全局开关，控制所有群聊与私聊是否在最终回答末尾显示页脚（模型、耗时、token、上下文、费用）"),
 		showCost: m(bool, "页脚显示费用（美元）"),
 		showCny: m(bool, "页脚显示折算的人民币"),
 		showContext: m(bool, "页脚显示上下文占用"),
 		showSession: m(bool, "页脚显示会话编号"),
 	}).partial(), "回答页脚"),
-	footerByChat: m(z.record(z.string(), bool), "按群开关页脚（群 id → 是否显示），优先于 `footer.enabled`；在群里用 `/feishu footer on|off` 设置"),
 	usage: m(z.object({
 		balanceTtlMs: m(nonNegative, "账户余额查询结果的缓存时间（毫秒）"),
 		snapshots: m(bool, "记录余额快照，用来估算消耗速度"),

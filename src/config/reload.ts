@@ -40,6 +40,7 @@ export const RELOAD_RULES: { [K in keyof FileConfig]-?: Rule<FileConfig[K]> } = 
 	groupPolicyByChat: "live",
 	groupRules: "live",
 	defaultGroupPolicy: "live",
+	historyRecovery: "restart",
 	allowChats: "live",
 	allowUsers: "live",
 	allowUsersAllGroups: "live",
@@ -87,9 +88,8 @@ export const RELOAD_RULES: { [K in keyof FileConfig]-?: Rule<FileConfig[K]> } = 
 		accessApprovers: "live",
 	},
 	feedback: "live",
-	// 提问存储构造时取有效期
-	// waitMs 每次调用现读，改完 reload 即生效（ttlMs、panels 仍要重启：它们进了会话记录）
-	clarify: "live",
+	// 新提问的等待和布局每次现读，有效期由提问存储在启动时读取。
+	clarify: { ttlMs: "restart", waitMs: "live", panels: "live" },
 	cardTool: "restart",
 	stt: "restart",
 	userPrompts: "live",
@@ -101,7 +101,6 @@ export const RELOAD_RULES: { [K in keyof FileConfig]-?: Rule<FileConfig[K]> } = 
 	docTools: "restart",
 	streamingCard: "live",
 	footer: "live",
-	footerByChat: "live",
 	// 用量提供方是懒建的，重新读取后丢掉旧的，下次用到时按新配置建
 	usage: "live",
 	// 回收定时器构造时定参数

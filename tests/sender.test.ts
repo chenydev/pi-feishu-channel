@@ -311,3 +311,12 @@ test("sender：空响应或缺少 message_id 不得标记发送成功", async ()
 	assert.equal(result.retryable, true);
 	assert.match(result.error ?? "", /missing message_id/);
 });
+
+test("sender：post timed out 不可作为内容被拒换 UUID 重发", async () => {
+	const { rec, sender } = makeSender();
+	rec.replies = [{ code: 190001, msg: "post timed out" }];
+	const result = await sender.send("oc", "**加粗**");
+	assert.equal(rec.calls.length, 1);
+	assert.equal(result.success, false);
+	assert.equal(result.retryable, true);
+});

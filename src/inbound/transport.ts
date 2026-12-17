@@ -395,8 +395,8 @@ export class FeishuTransport {
 	}
 
 	/** 拉取被回复消息原文（回复链路可见性的关键，实现见 `transport-rest.ts`）。 */
-	async getMessageText(messageId: string): Promise<string | undefined> {
-		return fetchQuotedMessageText(this.restHost(), messageId);
+	async getMessageText(messageId: string, expectedChatId?: string, ownCardText?: string): Promise<string | undefined> {
+		return fetchQuotedMessageText(this.restHost(), messageId, expectedChatId, ownCardText);
 	}
 
 	/** 整体重建：SDK 自动重连失败（终态）后由 supervisor 调用（指数退避在 supervisor）。 */
@@ -424,8 +424,9 @@ export class FeishuTransport {
 		startTimeMs: number,
 		endTimeMs: number,
 		limit = 50,
-	): Promise<{ messages: FeishuInboundMessage[]; hasMore: boolean }> {
-		return fetchChatHistory(this.restHost(), chatId, startTimeMs, endTimeMs, limit);
+		pageToken?: string,
+	): Promise<{ messages: FeishuInboundMessage[]; hasMore: boolean; pageToken?: string; skipped?: number }> {
+		return fetchChatHistory(this.restHost(), chatId, startTimeMs, endTimeMs, limit, pageToken);
 	}
 
 	async downloadResource(ref: ResourceRef, maxBytes: number): Promise<{ buffer: Buffer; mimeType?: string }> {

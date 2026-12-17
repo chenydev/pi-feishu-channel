@@ -66,6 +66,8 @@
 
 运行中的命令（`/feishu policy`、`/feishu footer`、群开通审批、「始终批准」等）会把内存里的值写回对应字段。手改了这些字段要先 reload 再用命令，否则手改的内容会被覆盖。
 
+在 pi 终端用 `/feishu:restart` 重读文件并重启桥。停桥前校验失败或仍有待处理消息时保留旧桥。停桥后重新读取文件，等待新连接就绪（最长 15 秒），失败后尝试恢复旧配置。切换应用或域名要使用独立的 `FEISHU_CHANNEL_HOME`，避免复用会话和投递队列。环境变量变更需要重启进程或重建 Pod。修改 `clarify.ttlMs` 后重启只影响新提问，已有卡片沿用原到期时间。
+
 ### 1.4 Pod 部署与旧配置迁移
 
 在 Pod 所在的 namespace 创建 Secret，例如 `pi-feishu-channel-credentials`，包含 `appId` 和 `appSecret` 两个键。在 pi 容器的配置中引用它们。
@@ -90,6 +92,27 @@ env:
 
 更新 Secret 后重建 Pod，使新容器读到更新后的变量。运行配置按 §1.3 热加载或由管理员命令直接修改。
 
+### 1.5 升级后启用断连补收
+
+旧版本重连时自动查询已知聊天的一页历史。新版默认关闭。需要补收时，先确认机器人在目标群内并有历史消息读取权限，再把以下片段合入配置文件并重启桥。
+
+```json
+{
+  "historyRecovery": {
+    "mode": "observe",
+    "chatIds": ["oc_example"]
+  }
+}
+```
+
+观察模式只统计候选消息，不执行任务。检查 `feishu.history_recovery.summary` 和 `feishu.history_recovery.failed`，确认范围、权限和截断情况后再切换为 `replay` 并重启。仅处理指定已知群里可确认 @ 机器人的用户文本，跳过机器人、已撤回消息及命令。关闭时改回 `off`，实时收消息和本地待处理记录恢复继续工作。
+
+每次重连只查看断线期间最近 5 分钟，最多 20 个群，每群最多 3 页，每页 50 条。临时错误每页最多重试一次，持续失败时检查错误及截断计数。仅使用群历史接口，不遍历话题内部回复。去重时间窗或容量不足以确认消息是否已处理时跳过该条。未经入站账本登记的缺口不会跨进程自动补齐。
+
+### 1.6 投递结果不明
+
+出现 `feishu.outbox.needs_review` 时，管理员执行 `/feishu outbox list` 检查待核查条目。条目保留正文和附件，按敏感数据保护。已送达用 `/feishu outbox confirm <id前缀>` 确认。待核查操作需至少 8 位唯一 ID 前缀。先按目标聊天、时间和分片核对已发内容。`/feishu outbox retry all` 跳过待核查条目。只有确认没有送达时才用 `/feishu outbox retry <id前缀>` 重投，避免重复回复。
+
 ## 2. 一条消息走到哪了
 
 按照消息的路径逐层查日志，每一层都有对应的事件：
@@ -107,6 +130,8 @@ env:
 | 回复 | `feishu.conv.reply_sent`、`feishu.outbox.delivered`、`feishu.stream_card.finished`；卡片超过 10 分钟后 `streaming_closed`（改用整组件替换，正常） | `feishu.outbox.failed`、`feishu.outbox.drain_failed`（落盘失败，队列继续）、`feishu.sender.*_fallback`、`feishu.stream_card.update_failed`、`fallback_to_text` |
 
 **以最终效果为准**：看到 `tool_execution_*` 只说明过程发生了；要确认功能可用，得看 agent 的回复里有没有命令的真实输出。
+
+管理员用 `/feishu policy` 修改群策略时只写入 `groupRules.<群>.policy`。该群有旧覆盖时，先将被替换的策略枚举备份到配置目录下的 `policy-backups/`，再移除这一个旧覆盖。环境变量覆盖群规则或指定群的旧策略时，先调整环境变量再重启。
 
 ## 3. 消息被丢了
 
@@ -177,6 +202,8 @@ env:
 另外，机器人自己发出的消息会在更早的环节被过滤（`feishu.transport.drop_self_echo`），以防自我触发的死循环。**所以不能用机器人自己的身份发消息来做测试。**
 
 ## 4. 常见症状
+
+引用卡片看不到正文时，检查消息是否已撤回、是否属于原会话、应用是否有读取权限。第三方卡片可能只有 ID。自发流式卡片在配置目录按应用写入 `card-quotes-*.json`，包含回答片段，按敏感数据保护。容量取 `lastSentCacheSize`，最多 256 条，设为 0 停用读写。出现 `feishu.card_quotes.storage_failed` 时检查卷权限和文件完整性，勿将文件内容贴入日志。
 
 | 症状 | 通常的原因 | 怎么确认 / 修复 |
 |---|---|---|

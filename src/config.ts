@@ -201,7 +201,8 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 	if (existsSync(paths.configFile)) {
 		try { chmodSync(paths.configFile, 0o600); } catch { /* 只读文件系统仍由后续读取决定是否可用 */ }
 	}
-	const fileCfg = loadJson<Partial<BridgeConfig>>(paths.configFile) ?? {};
+	const fileCfg = loadJson<Partial<BridgeConfig> & { footerByChat?: unknown }>(paths.configFile) ?? {};
+	delete fileCfg.footerByChat; // 忽略旧版会话覆盖，保留磁盘原值供回滚。
 	const credentials = envAppCredentials(env);
 	if (credentials) {
 		delete fileCfg.appId;
@@ -283,11 +284,6 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 	for (const [chatId, policy] of Object.entries(merged.groupPolicyByChat)) {
 		merged.groupPolicyByChat[chatId] = requireGroupPolicy(policy, `config.groupPolicyByChat.${chatId}`);
 	}
-	// 页脚群级开关：只接受布尔值（写坏了就是写坏了，不要静默当默认值）
-	merged.footerByChat = { ...(DEFAULT_CONFIG.footerByChat ?? {}), ...(merged.footerByChat ?? {}) };
-	for (const [chatId, enabled] of Object.entries(merged.footerByChat)) {
-		if (typeof enabled !== "boolean") throw new Error(`config.footerByChat.${chatId} 必须是 true/false`);
-	}
 	for (const [chatId, rule] of Object.entries(merged.groupRules)) {
 		merged.groupRules[chatId] = validateGroupRule(rule, `config.groupRules.${chatId}`);
 	}
@@ -341,18 +337,6 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /**
- * 页脚的最终开关：群级设置优先，其次全局默认。
- *
- * 单独抽出来是因为两处必须一致 —— 会话管理器（决定发不发页脚）与
- * `/feishu footer` 命令（决定显示什么状态）。两处各写一份判断早晚会不一致。
- */
-export function resolveFooterEnabled(cfg: BridgeConfig, chatId: string): { enabled: boolean; source: "chat" | "global" } {
-	const override = cfg.footerByChat?.[chatId];
-	if (typeof override === "boolean") return { enabled: override, source: "chat" };
-	return { enabled: cfg.footer?.enabled === true, source: "global" };
-}
-
-/**
  * 旧版整份配置保存接口。运行时命令用 saveConfigFields 按字段写回。
  * 失败静默（只读文件系统不阻塞启动）。
  */
@@ -369,7 +353,7 @@ export function saveConfig(homeDir: string, cfg: BridgeConfig, env: NodeJS.Proce
 }
 
 /**
- * 只把指定字段（点分路径，如 `groupPolicyByChat`、`approval.autoApprove`）写回 config.json，
+ * 只把指定字段（点分路径，如 `footer.enabled`、`approval.autoApprove`）写回 config.json，
  * 其余运行配置保持文件原样。Pod 凭据就绪后，写回时清理旧的文件凭据。
  *
  * 为什么不整份写：运行时配置里有补齐的默认值、启动时从开放平台查到的 implicitAdmins、env 覆盖的值。
@@ -404,6 +388,43 @@ export function saveConfigFields(homeDir: string, cfg: BridgeConfig, fields: rea
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+/** 单群策略编辑同时迁移该群的旧覆盖。备份只包含旧策略及本次命令将替换的策略。 */
+export function saveChatPolicy(
+	homeDir: string,
+	chatId: string,
+	policy: GroupPolicy,
+	env: NodeJS.ProcessEnv = process.env,
+): { ok: true; legacy?: GroupPolicy } | { ok: false; reason: "env" | "write" } {
+	try {
+		const simpleEnv = env.FEISHU_GROUP_POLICY_BY_CHAT ? JSON.parse(env.FEISHU_GROUP_POLICY_BY_CHAT) : {};
+		if (env.FEISHU_GROUP_RULES || Object.hasOwn(simpleEnv, chatId)) return { ok: false, reason: "env" };
+		const { configFile } = resolvePaths(homeDir);
+		const out = loadJson<Partial<BridgeConfig>>(configFile) ?? {};
+		const oldMap = out.groupPolicyByChat ?? {};
+		const oldRule = Object.hasOwn(out.groupRules ?? {}, chatId) ? out.groupRules?.[chatId] : undefined;
+		const legacy = Object.hasOwn(oldMap, chatId) ? requireGroupPolicy(oldMap[chatId], "groupPolicyByChat") : undefined;
+		if (legacy !== undefined) {
+			const key = createHash("sha256").update(chatId).digest("hex");
+			atomicWriteJson(join(dirname(configFile), "policy-backups", `${key}.json`), {
+				legacy,
+				previous: oldRule?.policy === undefined ? undefined : requireGroupPolicy(oldRule.policy, "groupRules.policy"),
+			});
+			delete oldMap[chatId];
+			if (Object.keys(oldMap).length === 0) delete out.groupPolicyByChat;
+		}
+		out.groupRules = { ...out.groupRules, [chatId]: { ...oldRule, policy } };
+		const credentials = envAppCredentials(env);
+		if (credentials?.appId && credentials.appSecret) {
+			delete out.appId;
+			delete out.appSecret;
+		}
+		atomicWriteJson(configFile, out, { indent: 2, trailingNewline: false });
+		return { ok: true, legacy };
+	} catch {
+		return { ok: false, reason: "write" };
 	}
 }
 

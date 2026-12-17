@@ -151,7 +151,7 @@ export function renderConfigReference(): string {
 # 配置参考
 
 配置文件是 \`<home>/feishu-channel/config.json\`。\`<home>\` 是环境变量 \`FEISHU_CHANNEL_HOME\` 指定的目录，没有设置时是 pi 的 agent 目录（通常是 \`~/.pi/agent\`）。
-完整示例见仓库根目录的 [config.example.json](../config.example.json)。
+首次部署的最小示例见仓库根目录的 [config.example.json](../config.example.json)。
 
 **自动启动开关不在配置文件里**：只有设了环境变量 \`FEISHU_CHANNEL_ENABLED=1\` 且以 \`pi --mode rpc\` 启动的进程才自动连飞书（默认关闭）。
 配置文件是本机所有 pi 进程共用的，区分不了哪个进程该连，所以用环境变量。其余进程可以用 \`/feishu:start\` 手动启动。
@@ -159,7 +159,7 @@ export function renderConfigReference(): string {
 - **文件里的字段都是可选的**，没写的取下表的默认值。默认值为「—」的字段表示不设置（对应的功能按说明里的方式处理）。
 - **环境变量优先于配置文件**：设置了表中的环境变量时，以环境变量为准（注意 shell 里残留的同名变量会静默覆盖配置文件）。
 - **启动时校验**：类型或取值不对时拒绝启动，并一次列出全部问题，例如 \`配置无效：config.progress.mode：进度档位「quiet」无效（可选 off/new/all/verbose）\`。
-- **改了以后**：「改后」列是「热加载」的字段，管理员发 \`/feishu config reload\` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的字段要重启进程，reload 不会应用它们，只在回执里列出来。归类在 \`src/config/reload.ts\`。
+- **改了以后**：「改后」列是「热加载」的字段，管理员发 \`/feishu config reload\` 立即生效（群设定、工具档位、默认工作区只对新会话生效）；是「重启」的文件字段可在 pi 终端执行 \`/feishu:restart\`，环境变量变更需重启进程或重建容器，reload 不会应用它们，只在回执里列出来。归类在 \`src/config/reload.ts\`。
 - **拼错的字段不会报错**，但 \`/feishu doctor\` 的 \`config_fields\` 项会列出来。
 - 以 \`_\` 或 \`$\` 开头的键当注释用（如 \`"_comment"\`），不校验。
 - 时长字段的单位都是毫秒。

@@ -89,7 +89,7 @@ export interface Harness {
 	sessions: HeldSessions;
 	logs: LogLine[];
 	/** 投递一条入站文本消息（群消息默认 @ 机器人）。 */
-	message(input: { chatId: string; sender: string; text: string; chatType?: "p2p" | "group"; mention?: boolean; id?: string }): Promise<string>;
+	message(input: { chatId: string; sender: string; text: string; chatType?: "p2p" | "group"; mention?: boolean; id?: string; replyTo?: string }): Promise<string>;
 	/** 模拟点击卡片按钮；返回回调给飞书的应答（toast / 新卡片）。 */
 	click(input: { messageId: string; chatId: string; operator: string; value: Record<string, unknown>; token?: string }): Promise<unknown>;
 	/** 发给某个会话的全部消息内容（文本与卡片 JSON 原文）。 */
@@ -105,7 +105,7 @@ export interface Harness {
 	stop(): Promise<void>;
 }
 
-async function waitUntil<T>(probe: () => T | undefined, timeoutMs = 3_000, label = "条件"): Promise<T> {
+export async function waitUntil<T>(probe: () => T | undefined, timeoutMs = 3_000, label = "条件"): Promise<T> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		const value = probe();
@@ -188,7 +188,7 @@ export async function startHarness(config: Record<string, unknown>, options: Har
 	let seq = 0;
 	const harness: Harness = {
 		home, fake, pi, sessions, logs,
-		async message({ chatId, sender, text, chatType = "p2p", mention = chatType === "group", id }) {
+		async message({ chatId, sender, text, chatType = "p2p", mention = chatType === "group", id, replyTo }) {
 			const messageId = id ?? `om_in_${++seq}`;
 			fake.messages.set(messageId, { id: messageId, chatId, msgType: "text", content: JSON.stringify({ text }), edits: 0, recalled: false });
 			const body = mention ? `@_user_1 ${text}` : text;
@@ -197,6 +197,7 @@ export async function startHarness(config: Record<string, unknown>, options: Har
 					sender: { sender_id: { open_id: sender }, sender_type: "user" },
 					message: {
 						message_id: messageId, chat_id: chatId, chat_type: chatType, message_type: "text",
+						...(replyTo ? { parent_id: replyTo } : {}),
 						content: JSON.stringify({ text: body }),
 						mentions: mention ? [{ key: "@_user_1", id: { open_id: BOT_OPEN_ID }, name: "Bot" }] : [],
 					},

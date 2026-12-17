@@ -1029,7 +1029,7 @@ test("引用带页脚的消息：注入提示词里的页脚被剥干净（两�
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("页脚群级开关：本群关了就不发页脚，别的群不受影响", async () => {
+test("文本回答遵守全局页脚开关", async () => {
 	const backend = (): SessionBackend => ({
 		async createSession() {
 			return {
@@ -1041,32 +1041,32 @@ test("页脚群级开关：本群关了就不发页脚，别的群不受影响",
 	});
 	const footerCfg = { enabled: true, showCost: true, showCny: false, showContext: false, showSession: true };
 
-	// ① 本群显式关闭 → 只有正文（进度消息不算）
+	// ① 全局关闭 → 只有正文（进度消息不算）
 	const sentOff: Array<{ chatId: string; text: string }> = [];
 	const dirOff = mkdtempSync(join(tmpdir(), "feishu-footer-off-"));
 	try {
 		const manager = new ConversationManager({
-			config: config({ footer: footerCfg, footerByChat: { oc_real_chat: false } }),
+			config: config({ footer: { ...footerCfg, enabled: false } }),
 			sessionDir: dirOff, sessionBackend: backend(), sender: sender(sentOff) as never,
 		});
 		await manager.route(message("footer-off"));
 		await waitUntil(() => sentOff.some((m) => m.text.includes("答案正文。")));
 		// 文本通道不带分割线（那是卡片里的 hr），所以按页脚行特征判断
-		assert.ok(sentOff.every((m) => !m.text.includes("⚡") && !m.text.includes("本会话")), `群级关闭后任何消息都不得带页脚：${JSON.stringify(sentOff)}`);
+		assert.ok(sentOff.every((m) => !m.text.includes("⚡") && !m.text.includes("本会话")), `全局关闭后任何消息都不得带页脚：${JSON.stringify(sentOff)}`);
 	} finally { rmSync(dirOff, { recursive: true, force: true }); }
 
-	// ② 关的是别的群 → 本群照发（同时验证开关是"按群"的，不是全局一刀切）
+	// ② 全局开启
 	const sentOn: Array<{ chatId: string; text: string }> = [];
 	const dirOther = mkdtempSync(join(tmpdir(), "feishu-footer-other-"));
 	try {
 		const manager = new ConversationManager({
-			config: config({ footer: footerCfg, footerByChat: { oc_other: false } }),
+			config: config({ footer: footerCfg }),
 			sessionDir: dirOther, sessionBackend: backend(), sender: sender(sentOn) as never,
 		});
 		await manager.route(message("footer-on"));
 		await waitUntil(() => sentOn.some((m) => m.text.includes("答案正文。")));
 		const body = sentOn.find((m) => m.text.includes("答案正文。"))!.text;
-		assert.ok(body.includes("⚡ deepseek-flash"), `别的群的设置不该影响本群：${body}`);
+		assert.ok(body.includes("⚡ deepseek-flash"), `开启后应显示页脚：${body}`);
 	} finally { rmSync(dirOther, { recursive: true, force: true }); }
 });
 

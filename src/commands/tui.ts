@@ -8,7 +8,7 @@ import type { ExtensionAPI } from "../pi-types.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
 import type { BridgeLogger } from "../runtime/logger.js";
 import type { GroupPolicy } from "../types.js";
-import { VALID_POLICIES, alwaysApprovedCommand, setChatPolicy } from "./handlers/admin.js";
+import { VALID_POLICIES, alwaysApprovedCommand, chatPolicyMigration, chatPolicyWriteError, setChatPolicy } from "./handlers/admin.js";
 
 export function registerTuiCommands(pi: ExtensionAPI, deps: {
 	rt: BridgeRuntime;
@@ -16,6 +16,7 @@ export function registerTuiCommands(pi: ExtensionAPI, deps: {
 	statusText(): string;
 	start(): Promise<string>;
 	stop(): Promise<string>;
+	restart(): Promise<string>;
 }): void {
 	const { rt, log } = deps;
 	pi.registerCommand("feishu:status", {
@@ -32,10 +33,7 @@ export function registerTuiCommands(pi: ExtensionAPI, deps: {
 	});
 	pi.registerCommand("feishu:restart", {
 		description: "重启飞书桥",
-		handler: async () => {
-			await deps.stop();
-			return deps.start();
-		},
+		handler: async () => deps.restart(),
 	});
 	// 撤销入口：「始终批准」是一条**持久放行**，必须能看、能撤。
 	// 没有它，一次点击就等于永久放开一部分审批，而且无人能收回。
@@ -48,7 +46,10 @@ export function registerTuiCommands(pi: ExtensionAPI, deps: {
 		handler: (_args, _ctx, args: string[]) => {
 			const [chatId, policy] = args;
 			if (!chatId || !policy || !VALID_POLICIES.includes(policy as GroupPolicy)) return `用法：/feishu:policy <chatId> <${VALID_POLICIES.join("|")}>`;
-			return setChatPolicy({ rt }, chatId, policy as GroupPolicy) ? `已设置 ${chatId} → ${policy}（已落盘）` : "落盘失败，运行态未修改";
+			const result = setChatPolicy({ rt }, chatId, policy as GroupPolicy);
+			return result.ok
+				? `已设置 ${chatId} → ${policy}（已落盘）${chatPolicyMigration(result.legacy, policy as GroupPolicy)}`
+				: chatPolicyWriteError(result.reason);
 		},
 	});
 	pi.registerCommand("feishu:debug", {

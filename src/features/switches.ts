@@ -17,6 +17,7 @@ export interface FeatureSwitch {
 export const FEATURE_SWITCHES: readonly FeatureSwitch[] = [
 	// 可选能力插件（features/index.ts）：开关判定与插件是否装配是同一个函数
 	...FEATURES,
+	{ name: "historyRecovery", enabled: (c) => c.historyRecovery?.mode === "observe" || c.historyRecovery?.mode === "replay" },
 	// 实验开关：不属于可选能力插件，但同样默认关闭，线上是否打开同样需要一眼看到
 	{ name: "streamingCard", enabled: (c) => c.streamingCard?.enabled === true },
 	// 工具审批（全局模式不是 off；会话里的临时覆盖不算）

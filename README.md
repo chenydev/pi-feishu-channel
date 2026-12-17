@@ -13,12 +13,14 @@
 | 能力 | 说明 |
 |---|---|
 | **入站不丢** | 消息在去重判定与派发**之前**先落持久化待处理记录；崩溃重启后按待处理记录重放，消除 dedupe/batch/ledger 之间的丢失窗口 |
-| **出站必达** | Durable outbox 双通道（实时 + 落盘重投），按 `messageId` 幂等，失败自动重试 |
+| **出站必达** | Durable outbox 双通道（实时 + 落盘重投），按 `messageId` 幂等，可安全重试时自动重试，结果不明时保留待核查记录 |
 | **写入有序** | 同一消息的实时更新与终态写入严格串行，终态必为该消息**最后一次**写入，不会被迟到的进度覆盖 |
 | **无损分片** | 长回答按 grapheme 边界切分，代码围栏跨片补齐、emoji 代理对不会被拆开 |
 | **会话隔离** | 每会话独立 agent 与队列，`conversationKey → sessionFile` 持久化指针，重启不丢上下文 |
 
 ### 交互
+
+- **引用回复**支持直接引用文本、富文本及可读卡片。只把提取出的文字作为参考交给 Pi，最多 2000 个 UTF-16 码元。第三方卡片若只返回卡片 ID 则提示原文不可用。自发流式卡片通过本地记录恢复，仍需通过飞书可读性检查。
 
 - **工具审批卡**：工具调用前弹卡片（一次性 / 本会话 / 始终 / 拒绝），超时自动失效，防重放；管理员可配置免审批
 - **接入 pi-permission-system**：它的「询问」变成飞书审批卡（经它的授权链，需 ≥ 27.0.0），同样支持本会话批准和「始终批准」（按它的规则名记，`/feishu always` 查看与撤销）
@@ -33,9 +35,9 @@
   - **本轮**＝这一轮花的（跨工具多轮累加）；**会话**＝本次聊天累计 + 当前上下文占用
   - 费用 2 位小数；不足一分钱显示 `<$0.01`（不显示假 0）；¥ 由**官方 CNY 价表**推导（不是汇率），需要 `usage.provider: "deepseek"`（默认 `none` 只显示 `$`），模型不在价表内时也只显示 `$`
   - 开关：`footer.showCost` / `showCny` / `showContext` / `showSession`（`showSession:false` 只留本轮）
-  - **开关**（管理员/应用归属人）：`/feishu footer on|off` 只改当前会话（群或私聊），落盘在 `footerByChat`；
-    加 `-g` 改全局默认 `footer.enabled`（默认关）；`/feishu footer reset` 让当前会话改回跟随全局；`/feishu footer` 查看状态。
-    都即时生效。页脚只进**出站消息**，不进会话历史/上下文
+  - **全局开关**默认关闭。管理员或应用归属人用 `/feishu footer on|off` 修改 `footer.enabled`，所有群聊和私聊立即生效。
+    用 `/feishu footer` 查看状态。旧配置中的 `footerByChat` 已忽略，可手动删除。
+    页脚只进**出站消息**，不进会话历史/上下文
 
 ### 命令
 
@@ -64,9 +66,9 @@
 | `/feishu usage [week]` | 本会话用量 + 账户余额（`usage.provider`）；`week` = 近 7 天按天/按人汇总 |
 | `/feishu budget [<美元>\|off]` | 本群每日费用上限（管理员；超限后拒绝新任务） |
 | `/feishu prompt [show\|set <内容>\|clear]` | 本群提示词；私聊里设置的是个人提示词 |
-| `/feishu policy` `/feishu footer [on\|off\|reset] [-g]` `/feishu always [revoke <规则名>]` | 群策略、页脚开关、「始终批准」规则（管理员） |
+| `/feishu policy` `/feishu footer [on\|off]` `/feishu always [revoke <规则名>]` | 群策略、页脚开关、「始终批准」规则（管理员） |
 | `/feishu dropstats` | 准入丢弃按原因计数，附带放行提示 —— 回答「为什么有的消息没被处理」（管理员） |
-| `/feishu outbox [list\|retry <id\|all>]` | 查看发送失败的条目及原因，按 id 前缀或全部重投（管理员） |
+| `/feishu outbox [list\|retry <id\|all>\|confirm <id>]` | 查看死信、重投或确认已送达，批量重投跳过待核查条目（管理员） |
 | `/feishu config reload` | 改完 `config.json` 后重新读取，能热加载的字段立即生效，要重启的列出来（管理员） |
 
 ### 触发与准入
@@ -155,6 +157,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 |---|---|
 | `im:message` `im:message:send_as_bot` | 收发消息 |
 | `im:message.reaction:write` | 处理中表情 |
+| [获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list) | 可选补收。机器人需在目标群内，并具备相应的群消息读取权限 |
 | `im:chat:readonly` | 群信息 |
 | `cardkit:card:write` | **可选**：CardKit 流式卡片（未授权时自动降级为文本） |
 | `application:application:readonly` | **可选**：启动时查询应用归属人和应用管理员，自动当作管理员（查不到时只有 `admins` 生效，日志 `feishu.config.app_owner_hydrate_failed` / `app_collaborators_hydrate_failed`） |
@@ -166,11 +169,11 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 ## 配置
 
 配置文件是 `$FEISHU_CHANNEL_HOME/feishu-channel/config.json`（`FEISHU_CHANNEL_HOME` 未设时取 pi 的 agent 目录，即默认 `~/.pi/agent/feishu-channel/config.json`），
-完整模板见 `config.example.json`。**每个字段的类型、默认值、对应的环境变量和含义见 [docs/configuration.md](docs/configuration.md)**（由 schema 生成）。
+首次部署的最小示例见 `config.example.json`。**每个字段的类型、默认值、对应的环境变量和含义见 [docs/configuration.md](docs/configuration.md)**（由 schema 生成）。
 
 - 环境变量优先于配置文件 —— 注意 shell 里残留的同名变量会静默覆盖配置文件；
 - 启动时校验配置，类型或取值不对时拒绝启动并列出全部问题；拼错的字段不报错，`/feishu doctor` 的 `config_fields` 项会列出来；
-- 改完配置后管理员发 `/feishu config reload`：「改后」列是「热加载」的字段立即生效，是「重启」的要重启进程；
+- 改完配置后管理员发 `/feishu config reload`：「改后」列是「热加载」的字段立即生效，文件中标为「重启」的字段可在 pi 终端执行 `/feishu:restart`，环境变量变更需重启进程；
 - 准入是默认拒绝的：`allowChats` 为空时不响应任何群，`allowUsers` 为空时只有管理员能私聊。
   `allowUsersAllGroups` 里的人在所有群都能用（包括没放行的群），不放开私聊。
 
@@ -182,6 +185,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 
 | 能力 | 打开方式 |
 |---|---|
+| 断连补收（升级后默认关闭） | `historyRecovery.mode` 先用 `observe` 再用 `replay`，配合 `historyRecovery.chatIds` 指定已放行群，见[部署步骤](docs/operations.md#15-升级后启用断连补收) |
 | 工具审批：工具调用前弹审批卡，或交给 pi-permission-system 判定 | `approval.mode`（见下文「工具审批」） |
 | 超长回答转文件：只发开头，全文作为 .md 附件 | `longReply.asFile` |
 | 直接执行命令：管理员发 `!<命令>`，不经过模型，全部写审计日志 | `directBash.enabled` |

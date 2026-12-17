@@ -214,11 +214,11 @@ test("入口·命令权限：群策略只有管理员能改，改动写入配置
 	await withHarness(baseConfig, async (h) => {
 		await h.message({ chatId: GROUP, chatType: "group", sender: USER, text: "/feishu policy open" });
 		await h.waitForMessage(GROUP, /仅管理员或应用归属人可修改群策略/);
-		assert.equal((h.config().groupPolicyByChat as Record<string, string> | undefined)?.[GROUP], undefined, "被拒时配置不变");
+		assert.equal((h.config().groupRules as Record<string, { policy?: string }> | undefined)?.[GROUP]?.policy, undefined, "被拒时配置不变");
 
 		await h.message({ chatId: GROUP, chatType: "group", sender: ADMIN, text: "/feishu policy open" });
 		await h.waitForMessage(GROUP, /已设置本群策略：open/);
-		assert.equal((h.config().groupPolicyByChat as Record<string, string>)[GROUP], "open");
+		assert.equal((h.config().groupRules as Record<string, { policy?: string }>)[GROUP]?.policy, "open");
 	});
 });
 

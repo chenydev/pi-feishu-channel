@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { enabledFeatures } from "../src/features/switches.js";
 import { loadConfig } from "../src/config.js";
 import { type FileConfig, unknownConfigFields, validateFileConfig } from "../src/config/schema.js";
 import type { BridgeConfig } from "../src/types.js";
@@ -46,10 +47,26 @@ test("配置 schema：与 BridgeConfig 字段一一对应", () => {
 test("配置 schema：示例配置与全字段样例的加载结果与快照一致", () => {
 	for (const [src, expected] of [
 		["config.example.json", "tests/fixtures/config-example.expected.json"],
+		["tests/fixtures/config-legacy-example.json", "tests/fixtures/config-legacy-example.expected.json"],
 		["tests/fixtures/config-full.json", "tests/fixtures/config-full.expected.json"],
 	]) {
 		assert.deepEqual(loadFrom(src), JSON.parse(readFileSync(expected, "utf8")), src);
 	}
+});
+
+test("最小示例与旧示例保持默认准入、审批、限流和会话设置，未打开可选能力", () => {
+	const sample = JSON.parse(readFileSync("config.example.json", "utf8"));
+	assert.ok(Object.keys(sample).length <= 15);
+	assert.deepEqual(unknownConfigFields(sample), []);
+	assert.ok(!("appId" in sample || "appSecret" in sample || "groupPolicyByChat" in sample));
+	const current = loadFrom("config.example.json") as BridgeConfig;
+	const old = loadFrom("tests/fixtures/config-legacy-example.json") as BridgeConfig;
+	for (const key of ["allowUsers", "admins", "allowChats", "groupPolicy", "requireMention", "groupSessionsPerUser",
+		"maxActiveSessions", "approval", "rateLimit", "timezone", "batch", "sessionLifecycle", "footer"] as const) {
+		assert.deepEqual(current[key], old[key], key);
+	}
+	assert.deepEqual(enabledFeatures(current), []);
+	assert.deepEqual(enabledFeatures(old), []);
 });
 
 test("配置 schema：全字段样例没有未知字段，默认配置本身也能通过校验", () => {
@@ -78,7 +95,6 @@ test("配置字段表：拼错的字段按路径列出；按 id 索引的表与�
 		allowchats: [],
 		progress: { maxline: 3, mode: "all" },
 		groupRules: { oc_1: { prompt: "x", promt: "y" } },
-		footerByChat: { oc_1: true },
 		userPrompts: { ou_1: "hi" },
 		_comment: "注释",
 		approval: { plugin: { alwaysApprov: true } },

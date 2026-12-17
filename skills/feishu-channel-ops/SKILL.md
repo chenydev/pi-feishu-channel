@@ -9,6 +9,9 @@ description: pi-feishu-channel（pi 的飞书 / Lark 通道扩展）的配置与
 - 配置字段全表：[../../docs/configuration.md](../../docs/configuration.md)
 - 运维与排障：[../../docs/operations.md](../../docs/operations.md)
 - 工具审批：[../../docs/approval.md](../../docs/approval.md)
+- 示例只展示常用字段。群策略新写入用 `groupRules.<群>.policy`，旧 `groupPolicyByChat` 读取优先。用 `/feishu config reload` 看需重启项，文件变更可在 pi 终端用 `/feishu:restart`。
+- 升级后断连补收默认关。`historyRecovery.chatIds` 限定已知群，先用 `mode: "observe"` 核对 `feishu.history_recovery.summary` 和 `feishu.history_recovery.failed`，再切 `replay`，每次改完重启桥。
+- `/feishu outbox list` 的待核查条目先核对实际送达情况，批量重投会跳过。查看 `feishu.outbox.needs_review`，已送达用 `/feishu outbox confirm <id>`，未送达才按 ID 重投。使用至少 8 位唯一前缀。
 - 示例配置：[../../config.example.json](../../config.example.json)
 
 本文只给速查和决策流程；字段含义、默认值以 `configuration.md` 为准。
@@ -28,7 +31,7 @@ description: pi-feishu-channel（pi 的飞书 / Lark 通道扩展）的配置与
 - Pod 从 Secret 注入 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。检查两项去除首尾空白后均非空。更新 Secret 后重建 Pod，运行配置保存在可写卷。回复和日志里的凭据值使用占位符。迁移步骤见 [operations.md](../../docs/operations.md#14-pod-部署与旧配置迁移)。
 - 运行中的进程会把部分字段写回文件：`/feishu policy`、`/feishu footer`、群开通审批（`allowChats`）、「始终批准」（`approval.autoApprove`）等。
   进程会用内存里的值覆盖这些字段，所以**手改同名字段后要立即 `/feishu config reload`**，别和运行中的命令交叉修改。
-- 能用飞书命令改的优先用命令（即时生效，自动写回）：`/feishu policy <策略>`、`/feishu footer on|off|reset [-g]`（页脚默认关）、`/feishu approvals <模式> -g`、`/feishu prompt set <内容>`、`/feishu budget <美元>|off`、`/feishu always revoke <规则名>`、`/workspace add <别名> <绝对路径>` / `rm <别名>` / `default <别名>|reset`（工作区，不用重启）、`/feishu config reload`（手改文件后重新读取）。多数只有管理员能用。
+- 能用飞书命令改的优先用命令（即时生效，自动写回）：`/feishu policy <策略>`、`/feishu footer on|off`（全局默认关，旧 `footerByChat` 不再生效）、`/feishu approvals <模式> -g`、`/feishu prompt set <内容>`、`/feishu budget <美元>|off`、`/feishu always revoke <规则名>`、`/workspace add <别名> <绝对路径>` / `rm <别名>` / `default <别名>|reset`（工作区，不用重启）、`/feishu config reload`（手改文件后重新读取）。多数只有管理员能用。
 
 ### 准入是默认拒绝的
 
@@ -134,6 +137,7 @@ grep -E 'feishu\.(pipeline\.drop|conv\.event|conv\.run_error|outbox\.failed)' <�
 | 归属人 / 应用管理员没被识别 | 缺 `application:application:readonly` 或协作者接口失败 | 看 `feishu.config.app_owner_hydrated` / `*_hydrate_failed`；开权限后重启，或写进 `admins` |
 | 群里 @ 机器人完全没反应，日志只有 `reason: bot_not_mentioned` | 取不到 bot open_id（`feishu.transport.bot_identity_missing`）→ 任何 @ 都判不出「是 @ 我」 | 配 `config.botOpenId`，或恢复应用信息读取权限 |
 | 长回答只到了一部分，末尾说「内容可能不完整」 | 某一段（分片）永久失败，其它段照常发出 | 按提示重发这一句；`feishu.outbox.failed` 里的 `lastError` 说明原因 |
+| 引用卡片无正文 | 检查原会话、消息读取权限和撤回状态。第三方卡片仅有 ID 时无法还原。自发卡片查 `feishu.card_quotes.storage_failed`，勿上传正文缓存 |
 | 点卡片提示「已失效」 | 超时（默认 5 分钟）或这一轮已结束 | 尽快点；或调大 `approval.timeoutMs` |
 | PS 的「询问」全被拒绝，不弹卡 | PS 的 `authorizerChain` 没写 `feishu-channel`，或 PS 版本 < 27.0.0 | `/feishu doctor` 的 `ps_link`；在 PS 配置加 `"authorizerChain": ["feishu-channel"]` 后重启 |
 | 读写工作目录外的文件总被拒，不弹卡 | PS 不允许授权链放行路径类请求 | 日志 `feishu.approval.ps_link_capped`；在 PS 配置里放行这些路径 |

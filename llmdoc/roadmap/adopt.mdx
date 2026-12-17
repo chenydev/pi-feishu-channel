@@ -1,0 +1,66 @@
+---
+description: "飞书开源项目借鉴计划，优先处理引用回复、卡片解析和上下文注入，并推进断连补收、超时去重、续卡与 cron 管理"
+kind: guide
+code:
+  paths:
+    - src/runtime/reconnect-supervisor.ts
+    - src/runtime/history-compensation.ts
+    - src/runtime/lifecycle.ts
+    - src/inbound/dedupe-store.ts
+    - src/inbound/pipeline.ts
+    - src/inbound/card-text.ts
+    - src/inbound/normalize.ts
+    - src/inbound/transport-rest.ts
+    - src/outbound/outbox.ts
+    - src/outbound/sender.ts
+    - src/outbound/streaming-card.ts
+    - src/session/run-executor.ts
+    - src/session/turn-input.ts
+    - src/runtime/doctor.ts
+    - src/runtime/card-quotes.ts
+    - src/features/cron.ts
+    - tests/integration/fake-feishu.ts
+    - tests/integration/quoted-messages.test.ts
+    - tests/integration/outbox-uncertain.test.ts
+    - tests/history-compensation.test.ts
+    - tests/features/history-recovery.test.ts
+---
+
+# 二、吸收开源项目的飞书能力
+
+与[外围精简和共同排期](./simplify.mdx)同步实施。以下以调研过的发布版本为参考，尚未完成真实飞书对照试验。各项先复现问题，已有实现通过测试就保留并补回归用例。沿用自研的事件入口、会话键、审批与投递队列，避免并行运行第二个桥。若复用源码，记录版本、文件、许可证及署名。
+
+## P0 首项 · 引用回复和卡片解析
+
+**本地实现与回归已完成，真实飞书待验收。**
+
+- [x] **B0 引用内容写入当前轮的 Pi 上下文。** 沿用直接引用的普通文本与富文本解析，剔除机器人页脚。引用正文最多 2,000 个 UTF-16 代码单元，清晰标示为参考资料。工具审批和用户指令边界沿用当前会话规则。
+- [x] **机器人自己的 CardKit 流式卡片。** 按应用和消息 ID 持久化有界正文缓存供重启后恢复。回读须通过飞书消息 GET 的可读性检查，并验证缓存记录的会话键与当前会话一致。
+- [x] **可读取的第三方业务卡片。** 提取标题、可见字段及正文，排除原始 JSON、隐藏数据和按钮回调参数。权限不足、仅有卡片 ID 且无可用正文、消息撤回或解析失败时给简短占位，继续处理用户回复。可见字段范围仍需用获授权的真实飞书样本复验。参考 [Su 0.8.79 的交互卡片解析](https://pi.dev/packages/@suwenguang/pi-feishu-bridge)。
+- [x] **本地回归。** `npm run check` 通过（960/960），包含引用隔离及带指令的长文截断测试。`npm run docs:check` 通过。
+- [ ] **真实飞书验收。** 通过原生引用回复分别引用自发 CardKit 卡片和同群第三方卡片，核对接口返回的正文、可读字段及不可读时的回退。附件内容和多层引用后续评估。
+
+## P0 · 重复投递与断连漏收
+
+**B1 和 B2 本地完成。** `npm run check` 全量 988/988 通过，`npm run docs:check` 和 `git diff --check` 通过。
+
+- [x] **B1 发送超时后的处理。** 出站持久化分片进度与发送路径，重试复用幂等标识。结果未知且无法安全重试的出站条目进入待核查。运营人员核对飞书实际消息后，可用 `/feishu outbox confirm <id前缀>` 确认送达。批量重试跳过待核查条目。参考 [Kismet 1.1.1](https://pi.dev/packages/@kismet2496/pi-feishu-bridge)。
+- [x] **B2 断连补收。** 默认关闭，显式启用后仅检查已授权群历史。最多 20 个群，回看最多 5 分钟，每群最多 3 页、每页 50 条。单页临时失败重试一次。去重覆盖不足时跳过，未落盘的缺口无法跨进程恢复，话题内回复暂不补收。参考 [Connector 0.3.0](https://pi.dev/packages/pi-feishu-connector)。
+- [ ] **真实飞书验收。** 使用获授权的独立飞书应用核对已写入但响应丢失后的实际送达次数、权限变化时的群历史结果、补收边界和实时事件重投去重。
+
+## P1 · 输出隔离、长回答和配置体检
+
+- [ ] **B3 请求级隔离。** 参考 Connector 的输出过滤。沿执行轮次、会话代次、目标聊天和话题检查卡片更新、进度、最终文本及审批回调。模拟两个群并发、重置后旧轮迟到、停止后回调、切换工作区，旧输出不得进入新会话。保留可追踪的丢弃原因，不记录正文。
+- [ ] **B4a 长回答续卡。** 参考 [pi-feishu-bridge 3.1.1](https://pi.dev/packages/pi-feishu-bridge)。复用既有分片和 Outbox，在 B1 通过后试点。按段落及代码围栏拆分，续卡只能投递未完成部分。用长代码、多字节字符、卡片中途失败和重启验证正文完整且无重复。关闭后使用既有长文回退。
+- [ ] **B4b 配置体检。** 参考 [Su 0.8.79](https://pi.dev/packages/@suwenguang/pi-feishu-bridge) 的引导式配置，把凭据缺失、权限不足、旧字段冲突、需重启项和连接状态放进现有 doctor。输出修复步骤，不回显密钥、不自动扩权。覆盖缺项、纯空白、权限不足和正常配置。
+
+## P2 · 简化飞书内操作
+
+- [ ] **B5a 定时任务管理卡。** 借鉴 Su 的任务卡片。A4 完成后在原有列表上展示时区、下一次执行和暂停状态。暂停及恢复复用命令处理逻辑，点击时重新校验操作者、任务所属聊天及版本，重复点击只生效一次。删除保留二次确认。卡片失败可回到文本命令，不引入新调度器。
+- [ ] **B5b 只读会话回放。** 参考 [Nsyan 0.1.117](https://pi.dev/packages/@nsyan/feishu) 的分页回放。在现有会话列表上按当前访问范围展示问答摘要。翻页时重新鉴权，不展示内部推理、工具原始输出或其他人的隔离会话。验证浏览不改变当前会话和历史指针。
+
+## P3 · 按需求决定
+
+- [ ] **B6 扫码安装、消息搜索和终端镜像。** 先收集安装失败、找回历史和远程查看任务的实际需求。扫码不能覆盖 Pod 注入的凭据。搜索和镜像先验证最小权限及跨群泄露风险。已有方式足够时结束评估。
+
+每项记录基准场景、参考版本、现有行为、改动后的服务端结果和回退验证。新增可选功能默认关闭，按第一部分的共同验收流程执行。

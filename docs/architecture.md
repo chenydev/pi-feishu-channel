@@ -35,6 +35,10 @@ src/
 - `session/conversation-manager.ts` 编排消息执行，`session/session-lifecycle.ts` 处理会话回收、释放、关闭、恢复、重置和撤回取消。
 - `interaction/clarification-store.ts` 管理提问状态，`interaction/clarification-cards.ts` 构建卡片并格式化答案。
 
+`inbound/card-text.ts` 按可见元素提取卡片文字。`runtime/card-quotes.ts` 按应用保存已送达的流式回答片段，引用时比对会话键并查询飞书消息。普通引用的短期缓存只在相同会话键下命中，收到撤回事件会清理两种缓存。引用内容在 `session/turn-input.ts` 中标为参考资料。
+
+断连补收由 `runtime/lifecycle.ts` 与 `runtime/history-compensation.ts` 协调。观察模式不占用去重标记。回放模式将授权群的候选消息送回入站流水线，与实时消息共用去重和持久化登记。出站通过 Outbox 保存分片标识和回退路径。无法确认送达且不能安全重试时保留待核查记录，管理员按条核对。
+
 ### 可选能力插件
 
 每项默认关闭的能力是一个 `BridgeFeature`（`features/feature.ts`）：`enabled(config)` 为 false 时不创建任何对象、不登记任何东西。

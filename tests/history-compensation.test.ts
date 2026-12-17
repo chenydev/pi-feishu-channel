@@ -43,3 +43,19 @@ test("历史补收：过长断线窗口明确统计截断", async () => {
 	assert.equal(result.windowTruncated, true);
 	assert.equal(result.truncatedChats, 0);
 });
+
+test("历史补收：分页硬上限与令牌循环均报告截断", async () => {
+	for (const repeat of [false, true]) {
+		let calls = 0;
+		const result = await compensateKnownChats({
+			chatIds: ["oc_a"], outageStartedAt: 1, now: 10, maxWindowMs: 30, maxPerChat: 50,
+			list: async () => {
+				calls++;
+				return { messages: [], hasMore: true, pageToken: repeat ? "same" : String(calls) };
+			},
+			handle: async () => {},
+		});
+		assert.equal(calls, repeat ? 2 : 3);
+		assert.equal(result.truncatedChats, 1);
+	}
+});
