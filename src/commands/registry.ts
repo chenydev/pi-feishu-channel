@@ -101,6 +101,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 			"文件有错误时不应用任何改动，回执里给出出错的字段",
 		],
 	},
+	{ name: "/feishu admins", usage: "/feishu admins [refresh]", description: "查看管理员名单；refresh 重新查询应用归属人和应用管理员（后台改了不用重启）", group: "管理", adminOnly: true },
 	{ name: "/feishu footer", usage: "/feishu footer [on|off]", description: "开关全局页脚（默认关）", group: "管理", adminOnly: true },
 	{ name: "/feishu always", usage: "/feishu always [revoke <规则名>]", description: "查看/撤销「始终批准」规则", group: "管理", adminOnly: true },
 	{ name: "/feishu prompt", usage: "/feishu prompt [show|set <内容>|clear]", description: "查看/设置本群（或私聊个人）提示词", group: "管理" },

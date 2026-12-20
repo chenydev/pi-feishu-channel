@@ -241,7 +241,7 @@ env:
 | 审批模式已关闭，仍有调用被拒绝 | 装了 pi-permission-system，它的拦截不受本扩展的模式影响 | 卸掉插件或在它的配置里放行 |
 | pi-permission-system 的「询问」全被拒绝，不弹卡 | 它的 `authorizerChain` 里没写 `feishu-channel`，或版本低于 27.0.0 | `/feishu doctor` 的 `ps_link`；日志 `feishu.approval.ps_link_not_in_chain` / `ps_version_unsupported`；在它的配置里加 `"authorizerChain": ["feishu-channel"]` 后重启 |
 | 读写工作目录以外的文件总被拒绝，不弹卡 | pi-permission-system 不允许授权链放行路径类请求（`path`、`external_directory`） | 日志 `feishu.approval.ps_link_capped`；在 pi-permission-system 的配置里放行这些路径 |
-| 应用归属人 / 应用管理员不被当作管理员 | 应用没开 `application:application:readonly`，或协作者接口查询失败；开发者、运营本来就不算 | 看日志 `feishu.config.app_owner_hydrated`（各角色人数）或 `*_hydrate_failed`；开通权限后重启，或把 open_id 写进 `admins` |
+| 应用归属人 / 应用管理员不被当作管理员 | 启动后才在后台改的（只在启动时查询）；应用没开 `application:application:readonly`，或协作者接口查询失败；开发者、运营本来就不算 | 后台改过就发 `/feishu admins refresh`（新归属人还不被认作管理员时在 pi 终端用 `/feishu:admins refresh`），日志 `feishu.config.app_admins_refreshed`；想自动刷新就开 `appAdmins.refreshMinutes`（默认关闭，最小 10 分钟，改完重启）；否则看 `feishu.config.app_owner_hydrated`（各角色人数）或 `*_hydrate_failed`，开通权限后刷新，或把 open_id 写进 `admins`。刷新失败时保留原来的名单 |
 | 点审批卡提示「已失效」 | 超时（默认 5 分钟），或这一轮已经结束 | 尽快点；或调大 `approval.timeoutMs` |
 | 回复半截，或提示「回复发送失败」 | 编辑次数用尽、没有发言权限、接口持续报错 | 看 `feishu.outbox.failed` 的 `lastError` |
 | 页脚费用一直显示「未知」 | 模型配置里没有费率 | 在 pi 的模型配置里补上 `cost` |

@@ -48,7 +48,7 @@ description: pi-feishu-channel（pi 的飞书 / Lark 通道扩展）的配置与
 | 让某人在所有群都能用（含没放行的群） | 把 open_id 加进 `allowUsersAllGroups`。不放开私聊；群策略 `disabled` / `admin_only` / `blacklist` 仍然生效 |
 | 只让部分人在某群使用 | `groupRules.<群id>.policy: "allowlist"` + `allowlist`（**名单为空 = 谁都不允许**，与 allowChats/allowUsers 一致） |
 | 让其它机器人 / webhook 触发 | `allowBots` 加 `"mentions"`（任何 @ 了本机器人的 bot 都放行，不依赖 id，换应用不失效）；或加对方 `app_id` |
-| 指定管理员 | `admins`（open_id）。应用归属人和应用管理员启动时自动识别（开发者、运营不算），**不用写** |
+| 指定管理员 | `admins`（open_id）。应用归属人和应用管理员启动时自动识别（开发者、运营不算），**不用写**；后台改了发 `/feishu admins refresh` |
 | 进度里每次工具调用都显示一行 | `progress.mode: "all"`（默认 `new`：只在换了工具时加一行；`off` 不显示） |
 | 限制某群可用的工具 | `groupRules.<群id>.tools`：`readonly` / `standard` / `full` / 工具名数组 |
 
@@ -56,7 +56,7 @@ open_id 是**按应用生成**的：换了飞书应用，`admins`、`allowUsers`
 
 ### 可选能力默认关闭
 
-`approval.mode`（工具审批）、`streamingCard`、`cron`、`alerts`、`directBash`、`longReply`、`docComments`、`docTools`、`cardTool`、`meetingInvite`、`stt`、`onboarding.accessRequest`、`groupAlsoOnReply`（回复机器人免 @）、`usage.provider: "deepseek"`（查余额、页脚折算人民币）、
+`approval.mode`（工具审批）、`streamingCard`、`cron`、`alerts`、`directBash`、`longReply`、`docComments`、`docTools`、`cardTool`、`meetingInvite`、`stt`、`onboarding.accessRequest`、`appAdmins.refreshMinutes`（定时刷新归属人和应用管理员，最小 10 分钟）、`groupAlsoOnReply`（回复机器人免 @）、`usage.provider: "deepseek"`（查余额、页脚折算人民币）、
 `rateLimit.perUserPerMinute`（按人限流，桥命令不受限）、`metrics.enabled`（`/healthz` + `/metrics`，无鉴权，默认只绑 127.0.0.1，容器里要外部探针才设 `metrics.host: "0.0.0.0"`）都需要显式开启。
 
 未放行的群找人放行（核心行为，`notifyAdmins` 默认开）：机器人被拉进群时，审批人（`onboarding.accessApprovers`，默认 `owner_admins` = 归属人 + 应用管理员；只配了 `admins` 要改成 `all`）在群里就在群里弹「放行此群」卡 @ 他们，都不在才私聊归属人并在群里告知。日志 `feishu.onboarding.allow_prompt`（`mode`）/ `no_approver`。详见 [operations.md](../../docs/operations.md) §3。
@@ -139,7 +139,7 @@ grep -E 'feishu\.(pipeline\.drop|conv\.event|conv\.run_error|outbox\.failed)' <�
 | 审批已关闭，仍有调用被拒 | 装了 pi-permission-system，不受本扩展模式影响 | 卸插件或在它的配置里放行 |
 | 审批卡点不动 | 点的人不是管理员（协作者里的开发者、运营不算） | 加进 `admins`，或由归属人 / 应用管理员点 |
 | 点过「始终批准」后再也不弹卡 | 规则表里有这条规则名（`/feishu always` 查看）；PS 用 `*` 作默认规则时，通配规则名**不会落盘**，只在当个会话有效 | 撤销：`/feishu always revoke <规则名>`；切回本会话级授权需要 `/new` |
-| 归属人 / 应用管理员没被识别 | 缺 `application:application:readonly` 或协作者接口失败 | 看 `feishu.config.app_owner_hydrated` / `*_hydrate_failed`；开权限后重启，或写进 `admins` |
+| 归属人 / 应用管理员没被识别 | 启动后才在后台改的（只在启动时查）；缺 `application:application:readonly` 或协作者接口失败 | 后台改过：`/feishu admins refresh`（终端 `/feishu:admins refresh`，日志 `feishu.config.app_admins_refreshed`）；否则看 `feishu.config.app_owner_hydrated` / `*_hydrate_failed`，开权限后刷新，或写进 `admins` |
 | 群里 @ 机器人完全没反应，日志只有 `reason: bot_not_mentioned` | 取不到 bot open_id（`feishu.transport.bot_identity_missing`）→ 任何 @ 都判不出「是 @ 我」 | 配 `config.botOpenId`，或恢复应用信息读取权限 |
 | 长回答只到了一部分，末尾说「内容可能不完整」 | 某一段（分片）永久失败，其它段照常发出 | 按提示重发这一句；`feishu.outbox.failed` 里的 `lastError` 说明原因 |
 | 引用卡片无正文 | 检查原会话、消息读取权限和撤回状态。第三方卡片仅有 ID 时无法还原。自发卡片查 `feishu.card_quotes.storage_failed`，勿上传正文缓存 |

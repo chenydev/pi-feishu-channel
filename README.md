@@ -69,13 +69,14 @@
 | `/feishu policy` `/feishu footer [on\|off]` `/feishu always [revoke <规则名>]` | 群策略、页脚开关、「始终批准」规则（管理员） |
 | `/feishu dropstats` | 准入丢弃按原因计数，附带放行提示 —— 回答「为什么有的消息没被处理」（管理员） |
 | `/feishu outbox [list\|retry <id\|all>\|confirm <id>]` | 查看死信、重投或确认已送达，批量重投跳过待核查条目（管理员） |
+| `/feishu admins [refresh]` | 查看管理员名单；后台改了应用归属人或应用管理员后 `refresh` 重新查询，不用重启（管理员；终端里是 `/feishu:admins`） |
 | `/feishu config reload` | 改完 `config.json` 后重新读取，能热加载的字段立即生效，要重启的列出来（管理员） |
 
 ### 触发与准入
 
 - 群策略：`open` / `mention` / `disabled` / `allowlist` / `blacklist` / `admin_only`，支持每群覆盖
 - 管理员语义分两层：**策略层**豁免（`admin_only` 等），**@ 层**默认不豁免（`adminBypassMention`）
-- 应用**归属人和应用管理员自动成为管理员**（启动时查询；协作者里的开发者、运营不算）（换应用后重启自动刷新，不写配置文件）
+- 应用**归属人和应用管理员自动成为管理员**（启动时查询；协作者里的开发者、运营不算）（后台改了用 `/feishu admins refresh` 刷新，换应用后重启自动刷新，不写配置文件）
 - `allowBots` 白名单：允许自定义机器人 / webhook 驱动
 - `ignoreAtAll`：默认过滤 `@所有人`
 
@@ -202,6 +203,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 | 会议邀请：在邀请人私聊里开一轮任务 | `meetingInvite.enabled` |
 | 开通申请：未放行的群里 @、群名单外的人 @、未放行的人私聊时，把申请卡发给能审批的人；审批人可放行此群、加入本群名单、全局放行此人（所有群）或放行私聊 | `onboarding.accessRequest` |
 | 云文档读取工具 `feishu_doc_read` | `docTools.enabled` |
+| 定时刷新应用归属人和应用管理员：后台加的管理员不用手动 `/feishu admins refresh` | `appAdmins.refreshMinutes`（分钟，最小 10） |
 | 长回答续卡 | 同时开启 `streamingCard.enabled` 和 `streamingCard.continuation`。超过 8000 个 UTF-16 码元时按页投递，默认关闭续卡 |
 | 流式卡片展示处理过程 | `streamingCard.enabled` |
 | 群里回复机器人的消息时不用再 @ | `groupAlsoOnReply` |

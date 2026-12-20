@@ -269,6 +269,8 @@ export interface BridgeConfig {
 	userPrompts?: Record<string, string>;
 	/** 数据卫生。会话文件保留期（天；0 = 不归档，默认 0）。 */
 	retention?: { sessionDays?: number };
+	/** 应用归属人与应用管理员定时刷新（`refreshMinutes` > 0 开启，默认关闭；最小 10 分钟）。 */
+	appAdmins?: { refreshMinutes?: number };
 	/** status.json 心跳间隔（默认 30s；0 = 关闭）。 */
 	statusHeartbeatMs?: number;
 	/**

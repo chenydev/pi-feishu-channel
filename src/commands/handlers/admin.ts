@@ -1,12 +1,14 @@
 /**
- * 管理类命令：诊断包导出、群策略、页脚、审批模式、「始终批准」规则、提示词、费用上限、重新读取配置。
+ * 管理类命令：诊断包导出、群策略、页脚、审批模式、「始终批准」规则、提示词、费用上限、重新读取配置、管理员名单。
  * 需要管理员的命令在各自的处理函数里校验（帮助里的 adminOnly 只是标注）。
  */
 import type { CommandHandler } from "../dispatch.js";
 import type { CommandServices } from "./services.js";
 import { formatTimeInZone, resolvePaths, saveChatPolicy, saveConfigFields } from "../../config.js";
 import { reloadConfig } from "../../config/reload.js";
-import { ruleForChat } from "../../inbound/admit.js";
+import { roleOf, sortByRole, roleLabel, type AdminRole } from "../../runtime/admin-roles.js";
+import { loadAppAdmins } from "../../runtime/app-admins.js";
+import { effectiveAdmins, ruleForChat } from "../../inbound/admit.js";
 import { buildDiagnosticsBundle, writeDiagnosticsBundle } from "../../runtime/diagnostics.js";
 import { runDoctor } from "../../runtime/doctor.js";
 import { APPROVAL_MODE_LABEL, effectiveApprovalMode, globalApprovalMode, parseApprovalMode } from "../../approval/mode.js";
@@ -91,6 +93,10 @@ export function adminCommands(svc: CommandServices): Record<string, CommandHandl
 			if (!isAdmin) { reply("仅管理员或应用归属人可重新读取配置"); return; }
 			if (args[0]?.toLowerCase() !== "reload") { reply("用法：/feishu config reload"); return; }
 			reply(await configReloadCommand(svc, msg.senderId));
+		},
+		"/feishu admins": async ({ msg, args, isAdmin, reply }) => {
+			if (!isAdmin) { reply("仅管理员或应用归属人可查看或刷新管理员名单"); return; }
+			reply(await appAdminsCommand(svc, args, { prefix: "/feishu admins", operator: msg.senderId }));
 		},
 		"/feishu footer": ({ msg, rest, isAdmin, reply }) => {
 			reply(footerCommand(svc, msg, rest, isAdmin));
@@ -185,6 +191,42 @@ export function alwaysApprovedCommand(svc: Pick<CommandServices, "rt" | "log">, 
 	if (rules.length === 0) return "当前没有「始终批准」的规则（所有 ask 都会弹卡）。";
 	const lines = rules.map((rule) => `· ${rule.pattern}（${formatTimeInZone(rule.approvedAt, svc.rt.config.timezone)}${rule.approvedBy ? ` · ${rule.approvedBy}` : ""}）`);
 	return [`「始终批准」规则共 ${rules.length} 条：`, ...lines, `用 ${opts.prefix} revoke <规则名> 撤销。`].join("\n");
+}
+
+/**
+ * 管理员名单查看 / 刷新 —— 飞书 `/feishu admins` 与 TUI `/feishu:admins` 共用。身份校验由调用方负责。
+ * `refresh` 重新查询应用归属人与应用管理员（后台改了不用重启）；查询失败时保留原来的名单。
+ */
+export async function appAdminsCommand(svc: Pick<CommandServices, "rt" | "log">, args: string[], opts: { prefix: string; operator?: string }): Promise<string> {
+	const { rt, log } = svc;
+	const sub = args[0]?.toLowerCase();
+	if (sub && sub !== "refresh") return `用法：${opts.prefix} [refresh]`;
+	const name = async (id: string) => {
+		const resolved = await rt.transport?.resolveUserName(id).catch(() => undefined);
+		return resolved ? `${resolved}（${id}）` : id;
+	};
+	const describe = async (ids: string[]) => (await Promise.all(sortByRole(rt.config, ids).map(async (id) => `${roleLabel(roleOf(rt.config, id) ?? "admin")} ${await name(id)}`))).join("、");
+	const head: string[] = [];
+	if (sub === "refresh") {
+		const result = await loadAppAdmins(rt, log, { keepOnFailure: true });
+		log.info("feishu.config.app_admins_refreshed", { trigger: "command", ok: result.ok, added: result.added.length, removed: result.removed.length, collaboratorsOk: result.collaboratorsOk, operator: opts.operator ?? "tui" });
+		if (!result.ok) head.push(`刷新失败：${result.error ?? "未知错误"}。保留原来的名单（需要 application:application:readonly 权限）。`);
+		else {
+			if (result.added.length === 0 && result.removed.length === 0) head.push("已刷新，应用归属人和应用管理员没有变化。");
+			else {
+				head.push("已刷新：");
+				if (result.added.length) head.push(`· 新增：${await describe(result.added)}`);
+				if (result.removed.length) head.push(`· 移除：${(await Promise.all(result.removed.map(name))).join("、")}`);
+			}
+			if (!result.collaboratorsOk) head.push("查询应用协作者失败，应用管理员保留上次的名单。");
+		}
+	}
+	const groups: Record<AdminRole, string[]> = { owner: [], app_admin: [], admin: [] };
+	for (const id of effectiveAdmins(rt.config)) groups[roleOf(rt.config, id) ?? "admin"].push(id);
+	const line = async (role: AdminRole, extra = "") => `${roleLabel(role)}${extra}：${groups[role].length ? (await Promise.all(groups[role].map(name))).join("、") : "无"}`;
+	const lines = [...head, await line("owner"), await line("app_admin"), await line("admin", "（config.admins）")];
+	if (sub !== "refresh") lines.push(`应用归属人和应用管理员在启动时查询；后台改了之后用 ${opts.prefix} refresh 刷新，不用重启。`);
+	return lines.join("\n");
 }
 
 /** `/feishu prompt [show|set <内容>|clear]` —— 群里改本群设定（管理员），私聊改个人偏好（本人）。 */

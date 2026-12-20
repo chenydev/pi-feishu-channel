@@ -118,6 +118,8 @@ export const RELOAD_RULES: { [K in keyof FileConfig]-?: Rule<FileConfig[K]> } = 
 	agentContext: "live",
 	// SDK 客户端按它建立
 	transport: "restart",
+	// 定时刷新的定时器启动时建
+	appAdmins: "restart",
 	implicitAdmins: "runtime",
 	appOwnerId: "runtime",
 	appAdminIds: "runtime",

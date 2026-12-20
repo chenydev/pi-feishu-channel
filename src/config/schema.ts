@@ -242,6 +242,9 @@ export const fileConfigSchema = z.object({
 		sdkAutoReconnect: m(bool, "断线后先交给飞书 SDK 自动重连，超时仍未恢复才整体重建连接；设为 false 时完全由本扩展重连（排障用）", { default: "true" }),
 		selfHealMaxMs: m(nonNegative, "SDK 自动重连超过多久仍未恢复就整体重建（毫秒）", { default: "300000" }),
 	}).partial(), "长连接"),
+	appAdmins: m(z.object({
+		refreshMinutes: m(nonNegative, "定时重新查询应用归属人和应用管理员的间隔（分钟，最小 10）；0 = 只在启动时查，后台改了用 `/feishu admins refresh`（可选能力，默认关闭）", { default: "0" }),
+	}).partial(), "应用归属人与应用管理员"),
 	implicitAdmins: m(strList, "启动时查询得到的应用归属人等隐式管理员。不要手写，也不会写回文件", { runtime: true }),
 	appOwnerId: m(str, "启动时查询得到的应用归属人 open_id", { runtime: true }),
 	appAdminIds: m(strList, "启动时查询得到的应用管理员 open_id", { runtime: true }),

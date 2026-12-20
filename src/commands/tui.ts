@@ -1,5 +1,5 @@
 /**
- * pi 终端界面（TUI）里的 `/feishu:*` 命令：状态、启停、「始终批准」规则、单群策略、debug 日志。
+ * pi 终端界面（TUI）里的 `/feishu:*` 命令：状态、启停、「始终批准」规则、单群策略、管理员名单、debug 日志。
  *
  * TUI 是本地操作（能开 TUI 的人本来就持有进程），不做身份校验；飞书侧的同名命令有管理员校验。
  */
@@ -9,7 +9,7 @@ import type { ExtensionAPI } from "../pi-types.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
 import type { BridgeLogger } from "../runtime/logger.js";
 import type { GroupPolicy } from "../types.js";
-import { VALID_POLICIES, alwaysApprovedCommand, chatPolicyMigration, chatPolicyWriteError, setChatPolicy } from "./handlers/admin.js";
+import { VALID_POLICIES, alwaysApprovedCommand, appAdminsCommand, chatPolicyMigration, chatPolicyWriteError, setChatPolicy } from "./handlers/admin.js";
 
 export function registerTuiCommands(pi: ExtensionAPI, deps: {
 	rt: BridgeRuntime;
@@ -62,6 +62,11 @@ export function registerTuiCommands(pi: ExtensionAPI, deps: {
 				? `已设置 ${chatId} → ${policy}（已落盘）${chatPolicyMigration(result.legacy, policy as GroupPolicy)}`
 				: chatPolicyWriteError(result.reason);
 		},
+	});
+	// 后台换了归属人时，新归属人在飞书里还不被认作管理员，只能在终端刷新
+	pi.registerCommand("feishu:admins", {
+		description: "查看管理员名单；refresh 重新查询应用归属人和应用管理员：/feishu:admins [refresh]",
+		handler: async (_args, _ctx, args: string[]) => appAdminsCommand({ rt, log }, args ?? [], { prefix: "/feishu:admins" }),
 	});
 	pi.registerCommand("feishu:debug", {
 		description: "开关 debug 日志：/feishu:debug on|off",
