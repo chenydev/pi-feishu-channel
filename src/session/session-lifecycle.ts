@@ -271,12 +271,12 @@ export async function recoverPendingMessages(host: RecoverHost, maxAutoReplays: 
 }
 
 export interface ResetHost {
+	discardProgress: (key: string) => Promise<void>;
 	deps: ConversationManagerDeps;
 	sessions: SessionTable<BridgeSession>;
 	activeItems: Map<string, QueuedMessage>;
 	conversationStore?: ConversationStore;
 	nextSessionSuffix: Map<string, string>;
-	liveChannel?: { discard(key: string): void };
 	clearPending: (item: QueuedMessage) => void;
 }
 
@@ -318,6 +318,12 @@ export async function resetConversationSession(
 	// ② force 路径：取消执行/排队中的任务，并为每条落终态（从待处理记录移除）。
 	const cancelled = [...(session?.queue ?? []), ...(session?.steered ?? [])];
 	if (session) {
+		session.stopRequested = true;
+		const active = host.activeItems.get(key);
+		if (active) {
+			host.activeItems.delete(key);
+			host.clearPending(active);
+		}
 		session.queue.length = 0;
 		session.steered.length = 0;
 	}
@@ -325,14 +331,15 @@ export async function resetConversationSession(
 
 	// ③ 切运行态。
 	host.sessions.delete(key);
-	host.liveChannel?.discard(key);
+	const cleanup = host.discardProgress(key);
+	// 撤销必须早于异步 abort，否则旧卡仍可授权，迟到的清理还会撤销新会话的卡片。
+	host.deps.onApprovalInvalidate?.({ conversationKey: key, reason: "reset" });
 	if (session?.agent) {
 		if (session.activeRun) { try { await session.agent.abort(); } catch { /* best effort */ } }
 		try { await session.agent.dispose(); } catch { /* best effort */ }
 		session.agent = undefined;
 	}
-	// ④ 会话重置后旧审批卡一律失效（不携带 runId → 按会话全量撤销）。
-	host.deps.onApprovalInvalidate?.({ conversationKey: key, reason: "reset" });
+	await cleanup;
 	return {
 		status: "reset", generation, cancelled: cancelled.length,
 		...(previousName ? { previousName } : {}),
@@ -341,6 +348,7 @@ export async function resetConversationSession(
 }
 
 export interface CancelHost {
+	onApprovalInvalidate?: ConversationManagerDeps["onApprovalInvalidate"];
 	sessions: SessionTable<BridgeSession>;
 	activeItems: Map<string, QueuedMessage>;
 	progress: ProgressTracker;
@@ -372,6 +380,7 @@ export async function cancelMessageInSessions(
 		if (active && matches(active) && sess.agent && sess.activeRun) {
 			const sideEffects = (host.progress.get(sess.conversationKey)?.lines.length ?? 0) > 0;
 			sess.stopRequested = true;
+			host.onApprovalInvalidate?.({ conversationKey: sess.conversationKey, runId: active.runId, reason: "stopped" });
 			try { await sess.agent.abort(); } catch { /* best effort */ }
 			host.log?.("info", "feishu.conv.recall_aborted", { messageId, conversationKey: sess.conversationKey, sideEffects });
 			return { status: "aborted", ...base, sideEffects };

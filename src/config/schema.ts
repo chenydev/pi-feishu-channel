@@ -24,6 +24,8 @@ export interface FieldMeta {
 	env?: string;
 	/** 独立注入的应用凭据。仅兼容从旧版文件读取。 */
 	credential?: boolean;
+	/** 在配置参考中折叠，旧配置仍可使用。 */
+	advanced?: boolean;
 	/** 启动时查询得到、不需要手写的字段。 */
 	runtime?: boolean;
 }
@@ -108,11 +110,11 @@ export const fileConfigSchema = z.object({
 		}).partial(), "pi-permission-system 模式下的审批卡（审批模式为 `pi-permission-system` 时生效）"),
 	}).partial(), "工具审批。详见 [approval.md](approval.md)"),
 	reaction: m(z.object({
-		processingEmoji: m(str, "处理中加在原消息上的表情"),
+		processingEmoji: m(str, "处理中加在原消息上的表情", { advanced: true }),
 		enabled: m(bool, "处理消息时在原消息上加表情"),
-		failureEmoji: m(str, "处理失败时加的表情；空字符串 = 不加"),
-		steerEmoji: m(str, "忙碌时被并入当前任务的消息加的表情；空字符串 = 用 `processingEmoji`"),
-		doneEmoji: m(str, "处理完成后加的表情（替换处理中 / 并入表情，`/stop` 中止的不加）；空字符串 = 不加，处理完只撤掉处理中表情"),
+		failureEmoji: m(str, "处理失败时加的表情；空字符串 = 不加", { advanced: true }),
+		steerEmoji: m(str, "忙碌时被并入当前任务的消息加的表情；空字符串 = 用 `processingEmoji`", { advanced: true }),
+		doneEmoji: m(str, "处理完成后加的表情（替换处理中 / 并入表情，`/stop` 中止的不加）；空字符串 = 不加，处理完只撤掉处理中表情", { advanced: true }),
 	}).partial(), "处理状态表情"),
 	queueNotice: m(bool, "忙碌时排队的消息回复一次「已排队」（同一会话 10 秒内只提示一次）；工具执行超过 1 分钟时收到的消息回复一次正在做什么（5 分钟内只提示一次）"),
 	longReply: m(z.object({
@@ -128,8 +130,8 @@ export const fileConfigSchema = z.object({
 	}).partial(), "直接执行命令（可选能力，默认关闭）"),
 	cron: m(z.object({
 		enabled: m(bool, "定时任务（只有管理员能增删）", { default: "false" }),
-		catchUp: m(choice(["skip", "once"], "错过的定时任务处理方式"), "停机期间错过的触发：`skip` 跳过（下次执行时注明错过了几次）；`once` 补跑一次", { default: "\"skip\"" }),
-		maxJobs: m(nonNegative, "最多多少个定时任务", { default: "20" }),
+		catchUp: m(choice(["skip", "once"], "错过的定时任务处理方式"), "停机期间错过的触发：`skip` 跳过（下次执行时注明错过了几次）；`once` 补跑一次", { advanced: true, default: "\"skip\"" }),
+		maxJobs: m(nonNegative, "最多多少个定时任务", { advanced: true, default: "20" }),
 	}).partial(), "定时任务（可选能力，默认关闭）"),
 	rateLimit: m(z.object({
 		perUserPerMinute: m(nonNegative, "同一个人每分钟最多几条消息；0 = 不限（默认）。超出的消息直接丢弃，不回话（看 `/feishu dropstats` 的 `rate_limited`）。桥命令（`/stop`、`/new`、`/feishu …`）不计数也不拦", { default: "0" }),
@@ -191,10 +193,11 @@ export const fileConfigSchema = z.object({
 		maxChars: m(nonNegative, "单次最多读取多少字", { default: "30000" }),
 	}).partial(), "云文档读取（可选能力，默认关闭）"),
 	streamingCard: m(z.object({
+		continuation: m(bool, "超长回答分卡续发。仅在流式卡片启用时生效，关闭时仍按原方式回退全文。", { default: "false" }),
 		enabled: m(bool, "用流式卡片展示处理过程和最终回答；卡片写不进去时改发普通消息（卡片失败不影响交付）。需要 `cardkit:card:write` 权限", { env: "FEISHU_STREAMING_CARD" }),
 		throttleMs: m(nonNegative, "卡片更新的最短间隔（毫秒）"),
-		printFrequencyMs: m(nonNegative, "打字机效果：每次上屏的间隔（毫秒）。飞书平台默认 70，越小越快"),
-		printStep: m(nonNegative, "打字机效果：每次上屏的字数。飞书平台默认 1（500 字要播 35 秒）"),
+		printFrequencyMs: m(nonNegative, "打字机效果：每次上屏的间隔（毫秒）。飞书平台默认 70，越小越快", { advanced: true }),
+		printStep: m(nonNegative, "打字机效果：每次上屏的字数。飞书平台默认 1（500 字要播 35 秒）", { advanced: true }),
 	}).partial(), "流式卡片（默认关闭）"),
 	footer: m(z.object({
 		enabled: m(bool, "全局开关，控制所有群聊与私聊是否在最终回答末尾显示页脚（模型、耗时、token、上下文、费用）"),
@@ -216,7 +219,7 @@ export const fileConfigSchema = z.object({
 	progress: m(z.object({
 		mode: m(choice(PROGRESS_MODES, "进度档位"), "处理过程的展示：`off` 不展示；`new` 只在换了工具时加一行；`all` 每次工具调用加一行；`verbose` 同 `all`，参数预览更长", { env: "FEISHU_PROGRESS_MODE" }),
 		showThinking: m(bool, "展示模型的思考过程"),
-		maxLines: m(num, "进度消息最多显示多少行（至少 1）"),
+		maxLines: m(num, "进度消息最多显示多少行（至少 1）", { advanced: true }),
 		previewChars: m(num, "每行参数预览的长度（至少 4）"),
 		keepOnFinish: m(bool, "回答完成后保留进度消息；设为 false 时撤回"),
 	}).partial(), "处理进度"),

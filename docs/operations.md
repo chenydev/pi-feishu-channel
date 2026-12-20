@@ -41,6 +41,9 @@
 | `credentials`、`bot_identity`、`feishu_scopes` | 应用凭据是否齐全、机器人身份、开放平台权限 |
 | `transport`、`connection_stability`、`status_heartbeat` | 连接状态、抖动、心跳是否过期 |
 | `permissions`、`access_approvers` | 有效管理员（显式配置 + 应用归属人 / 应用管理员）、谁能批准开通 |
+| `config_validity`、`config_credentials` | 从同一份配置快照检查磁盘配置与环境变量是否有效，保留配置文件权限，排查空白凭据。桥未启动时可在 pi 终端用 `/feishu:doctor` |
+| `legacy_config`、`config_pending_restart` | 核对新旧群策略冲突和运行中的待重启字段。先备份冲突配置，确认实际准入后再修改 |
+| `app_read_scope` | 管理员诊断只读查询应用信息。检查 `application:application:readonly` 及可用范围。查询成功仅证明该接口可读，发消息等权限仍需独立验证 |
 | `config_fields` | 配置里无法识别的字段（通常是拼错了）；不报错，只提示 |
 | `backlog`、`pending_work`、`rate_budget`、`error_state` | 积压、未完成任务、限流冷却、最近错误类别 |
 | `approval_mode` | 全局审批模式（关闭 / 内置 / 插件）及来源；会话里的临时设置看 `/feishu approvals` |
@@ -132,6 +135,12 @@ env:
 **以最终效果为准**：看到 `tool_execution_*` 只说明过程发生了；要确认功能可用，得看 agent 的回复里有没有命令的真实输出。
 
 管理员用 `/feishu policy` 修改群策略时只写入 `groupRules.<群>.policy`。该群有旧覆盖时，先将被替换的策略枚举备份到配置目录下的 `policy-backups/`，再移除这一个旧覆盖。环境变量覆盖群规则或指定群的旧策略时，先调整环境变量再重启。
+
+备份定时任务时一并保存运行目录内的 `cron-jobs.json` 和 `cron-jobs.json.checkpoints/`（如存在）。巡检期间，已派发任务的最新进度可能只在检查点中。只恢复旧任务文件可能导致重复派发。若出现 `feishu.cron.checkpoint_failed`，对应任务会暂停，其他任务继续恢复。核对该任务上次派发结果后用 `/cron resume <id>` 恢复。
+
+续卡整批入队失败时会尝试普通消息。原卡提示“完整回答未能保存到投递队列”时，检查 `feishu.conv.send_error`、队列容量、磁盘空间和目录写权限。首卡尽量保留回答开头。待处理记录只保存请求，先核对工具是否已执行，再决定是否重试。
+
+调试日志 `feishu.conv.stale_output` 表示停止或重置后丢弃了旧轮次的输出。按会话键和轮次 ID 核对，日志不含回答正文。长回答开启续卡后按页查 Outbox。首卡已有前缀且更新被拒时会保留待核查记录。核对已送达页，避免手动重发全文。
 
 ## 3. 消息被丢了
 

@@ -334,3 +334,14 @@ test("PS 状态：读安装版本与 authorizerChain；启动日志在没写上�
 		assert.deepEqual(logs, [], "不是 pi-permission-system 模式时不检查");
 	} finally { rmSync(agentDir, { recursive: true, force: true }); }
 });
+
+test("PS 环节：批准后执行轮次已切换，旧决定不得放行或写入永久规则", async (t) => {
+	const options = { route: ROUTE, answer: { verdict: "approved", choice: "always" } } as const;
+	const state = { ...options };
+	const h = setup(state);
+	t.after(h.cleanup);
+	const result = h.authorizer.authorize("s1", bashAsk("npm test"), QUERY);
+	state.route = { ...ROUTE, runId: "new-run" };
+	assert.equal((await result).kind, "deny");
+	assert.equal(h.store?.has("npm *"), false);
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildAllowChatCard, buildHelpCard, buildNewSessionCard, buildSessionsCard, buildWelcomeCard } from "../src/commands/cards.js";
+import { formatHelpText, formatCommandHelp, resolveCommand } from "../src/commands/registry.js";
 import { buildModelStatusCard } from "../src/commands/models-card.js";
 import { parseLifecycleEvent } from "../src/inbound/transport.js";
 import { psBashVerdict, summarizeApprovalPolicy, type PsPermissionConfig } from "../src/approval/policy-summary.js";
@@ -29,7 +30,7 @@ test("帮助卡：帮助卡分组、无参命令做成按钮（带发起人）�
 	const json = JSON.stringify(buildHelpCard({ ...ctx, isAdmin: false, piCommands: [{ name: "skill:review", description: "代码审查", source: "skill" }, { name: "feishu:status", source: "extension" }] }));
 	assert.match(json, /skill:review/);
 	assert.doesNotMatch(json, /feishu:status`/, "扩展自己的 TUI 命令不列");
-	for (const title of ["对话", "模型", "会话", "管理"]) assert.match(json, new RegExp(`\\*\\*${title}\\*\\*`));
+	for (const title of ["日常", "运维"]) assert.match(json, new RegExp(`\\*\\*${title}\\*\\*`));
 	assert.match(json, /`\/help <命令>`/, "底部提示怎么看单个命令的详细用法");
 	const admin = buttons(buildHelpCard({ ...ctx, isAdmin: true }));
 	assert.ok(admin.length >= user.length);
@@ -133,4 +134,17 @@ test("PS bash 判定：只命中 allow 规则的命令按放行处理（不能�
 	assert.equal(psBashVerdict(strict, "cd /tmp && rm -rf x")?.verdict, "deny", "没命中规则的段仍按 * 判定，前面的 allow 段不能把它带过去");
 	assert.deepEqual(psBashVerdict(strict, "ls && git push"), { verdict: "ask", rule: "git *" }, "多段取最严");
 	assert.deepEqual(psBashVerdict({ permission: { bash: { "*": "allow", "git *": "ask", "git status": "allow" } } }, "git status"), { verdict: "ask", rule: "git *" }, "同段 ask 与 allow 都命中取 ask（比 PS 的最具体优先更保守）");
+});
+
+test("日常与运维帮助共用分组，定时任务管理留在详细帮助，兼容别名", () => {
+	const card = buildHelpCard({ chatType: "group", isAdmin: true }) as { body: { elements: Array<{ tag: string; expanded?: boolean }> } };
+	const panel = card.body.elements.find((element) => element.tag === "collapsible_panel");
+	assert.equal(panel?.expanded, false);
+	assert.match(JSON.stringify(panel), /feishu doctor/);
+	for (const summary of [JSON.stringify(card), formatHelpText()]) {
+		assert.match(summary, /日常.*cron list.*cron add.*运维.*feishu doctor/s);
+		assert.doesNotMatch(summary, /cron (pause|resume|rm)/);
+	}
+	assert.match(formatCommandHelp("cron"), /cron pause.*cron resume.*cron rm/);
+	for (const alias of ["/h", "/?", "/commands", "/feishu help"]) assert.equal(resolveCommand(alias)?.spec.name, "/help");
 });

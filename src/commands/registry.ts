@@ -73,7 +73,15 @@ export const COMMANDS: readonly CommandSpec[] = [
 			"只能切到登记过的目录；增删和默认值立即写入 config.json，不用重启；pi 进程的 cwd 不会变",
 		],
 	},
-	{ name: "/cron", usage: "/cron add \"<表达式>\" <任务> | list | rm <id> | pause <id> | resume <id>", description: "定时任务（管理员）", group: "会话", adminOnly: true },
+	{
+		name: "/cron", usage: '/cron list · /cron add "0 9 * * 1-5" 汇总告警',
+		description: "查看定时任务，管理员可创建", group: "会话",
+		details: [
+			"直接发 /cron 或 /cron list 查看当前聊天的任务、时区和下次执行时间。",
+			'管理员用 /cron add "<分 时 日 月 周>" <任务> 创建，示例为工作日 9 点。',
+			"管理员用 /cron pause <id> 暂停，/cron resume <id> 恢复，/cron rm <id> 删除。",
+		],
+	},
 	// ---- 管理 ----
 	{ name: "/help", aliases: ["/h", "/?", "/commands", "/feishu help"], usage: "/help [命令]", description: "本帮助；带命令名看该命令的详细用法", group: "管理" },
 	{ name: "/feishu status", usage: "/feishu status", description: "连接、会话、队列、outbox 状态", group: "管理", button: true },
@@ -188,12 +196,22 @@ export function suggestCommand(text: string, known: ReadonlySet<string> = new Se
 	return best?.name;
 }
 
+/** 卡片和纯文本共享顺序。仅影响展示，命令权限由各处理函数校验。 */
+export function helpSections(specs: readonly CommandSpec[]) {
+	const daily: CommandSpec[] = [];
+	const operations: CommandSpec[] = [];
+	for (const spec of specs) {
+		const ops = spec.group === "管理" && spec.name !== "/help" && spec.name !== "/feishu usage";
+		(ops ? operations : daily).push(spec);
+	}
+	return [["日常", daily], ["运维", operations]] as const;
+}
+
 /** 纯文本帮助（卡片发不出去时的降级）。 */
 export function formatHelpText(specs: readonly CommandSpec[] = COMMANDS, extras: { piCommands?: Array<{ name: string; description?: string }> } = {}): string {
-	const groups = new Map<CommandGroup, CommandSpec[]>();
-	for (const spec of specs) groups.set(spec.group, [...(groups.get(spec.group) ?? []), spec]);
 	const lines: string[] = ["可用命令："];
-	for (const [group, list] of groups) {
+	for (const [group, list] of helpSections(specs)) {
+		if (!list.length) continue;
 		lines.push("", `【${group}】`);
 		for (const spec of list) {
 			const aliases = spec.aliases?.length ? `（别名 ${spec.aliases.join("、")}）` : "";

@@ -12,6 +12,9 @@ description: pi-feishu-channel（pi 的飞书 / Lark 通道扩展）的配置与
 - 示例只展示常用字段。群策略新写入用 `groupRules.<群>.policy`，旧 `groupPolicyByChat` 读取优先。用 `/feishu config reload` 看需重启项，文件变更可在 pi 终端用 `/feishu:restart`。
 - 升级后断连补收默认关。`historyRecovery.chatIds` 限定已知群，先用 `mode: "observe"` 核对 `feishu.history_recovery.summary` 和 `feishu.history_recovery.failed`，再切 `replay`，每次改完重启桥。
 - `/feishu outbox list` 的待核查条目先核对实际送达情况，批量重投会跳过。查看 `feishu.outbox.needs_review`，已送达用 `/feishu outbox confirm <id>`，未送达才按 ID 重投。使用至少 8 位唯一前缀。
+- `/help` 按日常和运维分组。启用 `cron.enabled` 后发 `/cron` 查看本聊天或话题任务。管理操作见 `/help cron`。备份时一起保存 `cron-jobs.json` 和同目录的 `cron-jobs.json.checkpoints/`（如存在）。遇到 `feishu.cron.checkpoint_failed` 时先核实上次执行结果，再恢复已暂停的任务。排查未执行时核对创建人管理资格、群准入、时区、预算和审批超时。
+- 终端用 `/feishu:doctor`，飞书用 `/feishu doctor full`。检查 `config_validity`、`config_credentials`、`legacy_config`、`config_pending_restart`。`app_read_scope` 只验证应用信息读取。
+- `streamingCard.continuation` 默认关，需同时启用流式卡片。续页失败按页查 Outbox。原卡提示回答未能保存时先查队列容量和磁盘，再核对待处理记录与工具执行结果。停止、撤回和重置使旧审批失效，迟到输出查 `feishu.conv.stale_output`。
 - 示例配置：[../../config.example.json](../../config.example.json)
 
 本文只给速查和决策流程；字段含义、默认值以 `configuration.md` 为准。

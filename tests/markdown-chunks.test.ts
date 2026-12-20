@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chunkMarkdown, safeCutIndex, splitMarkdownSegments } from "../src/outbound/markdown-chunks.js";
-import { buildMarkdownPostPayload, truncateMessage } from "../src/outbound/sender.js";
+import { chunkCardMarkdown, chunkMarkdown, safeCutIndex, splitMarkdownSegments } from "../src/outbound/markdown-chunks.js";
+import { buildMarkdownPostPayload, prepareCardPages, truncateMessage } from "../src/outbound/sender.js";
 
 function postRows(payload: string | undefined): Array<{ tag: string; text: string }> {
 	if (!payload) return [];
@@ -122,6 +122,41 @@ test("长文切分：短文本原样返回单片", () => {
 	assert.deepEqual(chunkMarkdown("", 1000), []);
 });
 
+test("续卡：100 个短代码块按卡片容量合并为 2 页，原文逐字保留", () => {
+	const text = (`说明${"文".repeat(70)}\n\`\`\`js\nx()\n\`\`\`\n`).repeat(100).trim();
+	assert.equal(text.length, 8699);
+	const prepared = prepareCardPages("oc_chat", text, {}, {
+		cardId: "card", messageId: "om_first", sequence: 1, maxChars: 8000,
+	}, "oc_chat");
+	assert.equal(prepared.length, 2);
+	const pages = prepared.map((request) => request.page!.body);
+	assert.equal(pages.join(""), text);
+	for (const page of pages) {
+		assert.ok(page.length <= 8000);
+		assert.ok(splitMarkdownSegments(page).filter((segment) => segment.type === "code").every((segment) => segment.closed));
+	}
+});
+
+test("续卡：完整围栏保留原始空白和属性，嵌套的短围栏不误认为闭合", () => {
+	const text = ("前文\r\n\r\n    ````js title=x\r\n```ts\r\ncode\r\n```\r\n    ````\r\n\r\n后文\n").repeat(30);
+	const pages = chunkCardMarkdown(text, 200);
+	assert.equal(pages.join(""), text);
+	assert.ok(pages.every((page) => page.length <= 200));
+	const code = pages.flatMap(splitMarkdownSegments).filter((segment) => segment.type === "code");
+	assert.equal(code.length, 30);
+	assert.ok(code.every((segment) => segment.closed && segment.marker === "````"));
+});
+
+test("续卡：超长代码按原文重组并保留完整围栏、CRLF、emoji", () => {
+	const body = ("const value = '👩‍💻';\r\n\r\n").repeat(30);
+	const opening = "``` ts title=x\r\n";
+	const closing = "\n```";
+	const pages = chunkCardMarkdown(opening + body + closing, 150);
+	assert.ok(pages.length > 1);
+	assert.ok(pages.every((page) => page.length <= 150 && page.startsWith(opening) && page.endsWith(closing)));
+	assert.equal(pages.map((page) => page.slice(opening.length, -closing.length)).join(""), body);
+});
+
 test("长文切分：safeCutIndex 落在 grapheme 边界且至少推进一个 code point", () => {
 	assert.equal(safeCutIndex("abc", 10), 3);
 	assert.equal(safeCutIndex("😀😀", 1), 2, "代理对至少整体给出");
@@ -155,4 +190,12 @@ test("分片：围栏带空格或非 \\w 语言标记时仍然按代码块处理
 			assert.match(chunk, /^(?:```|~~~)/, `${opener}: 分片必须自带开围栏`);
 		}
 	}
+});
+
+test("续卡：超长围栏属性不会按每个字符重复整行", () => {
+	const text = `\`\`\`ts title=${"a".repeat(7999)}\n${"b".repeat(8000)}\n\`\`\``;
+	const pages = chunkCardMarkdown(text, 8000);
+	assert.equal(pages.join(""), text);
+	assert.ok(pages.length <= 4);
+	assert.ok(pages.every((page) => page.length <= 8000));
 });

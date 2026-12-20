@@ -174,6 +174,7 @@ export async function assembleBridge(ctx: AssembleContext): Promise<void> {
 		Math.min(256, rt.config.lastSentCacheSize), () => log.warn("feishu.card_quotes.storage_failed"));
 	rt.lastSent = new LastSentCache(rt.config.lastSentCacheSize);
 	rt.sender = new Sender({
+		onPageDelivered: (id, key, body) => cardQuotes.record(id, key, body),
 		config: rt.config,
 		transport: rt.transport,
 		onSent: (_chatId, messageId) => {

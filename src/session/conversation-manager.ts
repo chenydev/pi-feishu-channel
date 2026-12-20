@@ -165,6 +165,7 @@ export class ConversationManager {
 			log: deps.log,
 		});
 		this.executor = new RunExecutor(deps, {
+			ownsTurn: (sess, item) => this.sessions.get(sess.conversationKey) === sess && this.activeItems.get(sess.conversationKey) === item,
 			get shuttingDown() { return self.shuttingDown; },
 			get runIdleTimeoutMs() { return self.runIdleTimeoutMs; },
 			get runMaxDurationMs() { return self.runMaxDurationMs; },
@@ -197,14 +198,19 @@ export class ConversationManager {
 	 * 主路径其实是 `subscribe()` 回调（见 `runOneTurn`）：那里本来就拿着 `sess`，不需要猜
 	 * sessionId。这个方法保留给能直接拿到 sessionId 的传输层，两条路径靠 `toolCallId` 去重。
 	 */
-	onToolEvent(sessionId: string, toolName: string, kind: "start" | "end", args?: Record<string, unknown>, toolCallId?: string): void {
+	onToolEvent(sessionId: string, toolName: string, kind: "start" | "end", args?: Record<string, unknown>, toolCallId?: string, runId?: string): void {
 		const sess = this.sessionById(sessionId);
 		if (!sess) {
 			// 找不到会话是「进度不出现」最常见的成因（sessionId 对不上），得能一眼看出来
 			this.deps.log?.("debug", "feishu.progress.unknown_session", { sessionId: sessionId || "(empty)", toolName, kind });
 			return;
 		}
-		if (kind === "end") return;
+		if (kind === "end" || !this.progress.get(sess.conversationKey) || sess.stopRequested || this.shuttingDown) return;
+		const active = this.activeItems.get(sess.conversationKey);
+		if ((runId && runId !== active?.runId) || (toolCallId && !runId && this.progress.hasRetiredCall(sess, toolCallId))) {
+			this.deps.log?.("debug", "feishu.conv.stale_output", { reason: "retired_tool", sessionId, runId, toolCallId });
+			return;
+		}
 		this.progress.append(sess, toolName, args, toolCallId);
 	}
 
@@ -296,6 +302,7 @@ export class ConversationManager {
 		const session = this.sessionById(sessionId);
 		if (!session) return undefined;
 		const active = this.activeItems.get(session.conversationKey);
+		if (!active || !session.run || session.stopRequested || this.shuttingDown) return undefined;
 		return {
 			conversationKey: session.conversationKey,
 			chatId: session.chatId,
@@ -740,7 +747,7 @@ export class ConversationManager {
 			activeItems: this.activeItems,
 			conversationStore: this.conversationStore,
 			nextSessionSuffix: this.nextSessionSuffix,
-			liveChannel: this.liveChannel,
+			discardProgress: (key) => this.progress.discard(key),
 			clearPending: (item) => this.clearPending(item),
 		}, msg, options);
 	}
@@ -754,6 +761,8 @@ export class ConversationManager {
 		}
 		if (!session?.agent || !session.activeRun) return false;
 		session.stopRequested = true;
+		const item = this.activeItems.get(session.conversationKey);
+		if (item) this.deps.onApprovalInvalidate?.({ conversationKey: session.conversationKey, runId: item.runId, reason: "stopped" });
 		await session.agent.abort();
 		return true;
 	}
@@ -952,6 +961,7 @@ export class ConversationManager {
 		chatId?: string; threadId?: string; conversationKey?: string; sideEffects?: boolean;
 	}> {
 		return cancelMessageInSessions({
+			onApprovalInvalidate: this.deps.onApprovalInvalidate,
 			sessions: this.sessions,
 			activeItems: this.activeItems,
 			progress: this.progress,

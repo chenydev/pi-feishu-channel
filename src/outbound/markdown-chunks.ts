@@ -62,6 +62,9 @@ export interface MarkdownSegment {
 	marker?: string;
 	/** 代码段语言。 */
 	language?: string;
+	/** 源围栏行（保留缩进、语言参数和行尾 CR）。 */
+	openingLine?: string;
+	closingLine?: string;
 	/** 代码段是否在源文本中闭合（未闭合时保持原样，不凭空补围栏）。 */
 	closed?: boolean;
 }
@@ -77,15 +80,16 @@ export function splitMarkdownSegments(text: string): MarkdownSegment[] {
 	};
 
 	for (const line of text.split("\n")) {
-		const match = line.match(FENCE_RE);
+		const match = line.replace(/\r$/, "").match(FENCE_RE);
 		if (!fence && match) {
 			flushText();
 			fence = { marker: match[1], language: match[2] ?? "" };
-			section = { type: "code", lines: [], marker: fence.marker, language: fence.language, closed: false };
+			section = { type: "code", lines: [], marker: fence.marker, language: fence.language, openingLine: line, closed: false };
 			continue;
 		}
-		if (fence && match) {
+		if (fence && match && match[1][0] === fence.marker[0] && match[1].length >= fence.marker.length && /^\s*$/.test(line.slice(line.indexOf(match[1]) + match[1].length))) {
 			section.closed = true;
+			section.closingLine = line;
 			segments.push(section);
 			fence = undefined;
 			section = { type: "text", lines: [] };
@@ -101,38 +105,22 @@ export function splitMarkdownSegments(text: string): MarkdownSegment[] {
 /** 把若干行累积成不超过 limit 的片段（单行超长时走 grapheme 安全硬切）。 */
 function splitLines(lines: string[], limit: number): string[] {
 	const parts: string[] = [];
-	let buffer: string[] = [];
-	let length = 0;
-
-	const flush = (): void => {
-		if (buffer.length === 0) return;
-		parts.push(buffer.join("\n"));
-		buffer = [];
-		length = 0;
-	};
-
-	for (const line of lines) {
-		if (line.length > limit) {
-			flush();
-			let rest = line;
-			while (rest.length > limit) {
-				const cut = safeCutIndex(rest, limit);
-				if (cut <= 0) break;
-				parts.push(rest.slice(0, cut));
-				rest = rest.slice(cut);
-			}
-			if (rest.length > 0) {
-				buffer.push(rest);
-				length = rest.length;
-			}
-			continue;
+	// 换行属于前一行。若只在片内 join，跨页断点的换行及空行就会消失。
+	let buffer = "";
+	for (let i = 0; i < lines.length; i++) {
+		let line = i + 1 < lines.length ? `${lines[i]}\n` : lines[i]!;
+		if (buffer && buffer.length + line.length > limit) {
+			parts.push(buffer);
+			buffer = "";
 		}
-		const addition = buffer.length > 0 ? line.length + 1 : line.length;
-		if (buffer.length > 0 && length + addition > limit) flush();
-		buffer.push(line);
-		length += addition;
+		while (line.length > limit) {
+			const cut = safeCutIndex(line, limit);
+			parts.push(line.slice(0, cut));
+			line = line.slice(cut);
+		}
+		buffer += line;
 	}
-	flush();
+	if (buffer) parts.push(buffer);
 	return parts;
 }
 
@@ -169,4 +157,59 @@ export function chunkMarkdown(text: string, maxChars: number = DEFAULT_MAX_CHARS
 		}
 	}
 	return chunks.length > 0 ? chunks : [text];
+}
+
+/** 续卡按容量合并相邻完整 Markdown 段，仅对超过单卡容量的代码块补围栏。
+ * 短代码块用原始围栏，段间换行也保留，未跨页的正文逐字不变。
+ */
+export function chunkCardMarkdown(text: string, maxChars: number): string[] {
+	if (!text) return [];
+	const limit = Math.max(1, maxChars);
+	if (text.length <= limit) return [text];
+	const pages: string[] = [];
+	let page = "";
+	const append = (part: string): void => {
+		if (!part) return;
+		if (page && page.length + part.length > limit) {
+			pages.push(page);
+			page = "";
+		}
+		page += part;
+	};
+	const segments = splitMarkdownSegments(text);
+	for (const [index, segment] of segments.entries()) {
+		const separator = index < segments.length - 1 ? "\n" : "";
+		if (segment.type === "text") {
+			const lines = separator ? [...segment.lines, ""] : segment.lines;
+			for (const part of splitLines(lines, limit)) append(part);
+			continue;
+		}
+		const opener = segment.openingLine!;
+		const closer = segment.closingLine;
+		const original = [opener, ...segment.lines, ...(closer === undefined ? [] : [closer])].join("\n") + separator;
+		if (original.length <= limit) {
+			append(original);
+		} else {
+			const closingFence = closer ?? segment.marker!;
+			const bodyLimit = limit - opener.length - closingFence.length - 2 - separator.length;
+			// 异常长的围栏或属性若每页重复，可能把几 KB 正文放大成数千页。
+			// 围栏开销超过半页时按源文本切分，优先保留原文和页长上限。
+			if (bodyLimit < limit / 2) {
+				for (const part of splitLines(original.split("\n"), limit)) append(part);
+				continue;
+			}
+			const pieces = splitLines(segment.lines, bodyLimit);
+			for (const [pieceIndex, body] of pieces.entries()) {
+				if (pieceIndex > 0 && page) {
+					pages.push(page);
+					page = "";
+				}
+				const closed = closer !== undefined || pieceIndex < pieces.length - 1;
+				const suffix = pieceIndex === pieces.length - 1 ? separator : "";
+				append(`${opener}\n${body}${closed ? `\n${closingFence}` : ""}${suffix}`);
+			}
+		}
+	}
+	if (page) pages.push(page);
+	return pages;
 }

@@ -282,6 +282,10 @@ export class PsAuthorizer {
 		if (decision.verdict !== "approved") {
 			return { kind: "deny", reason: decision.verdict === "timeout" ? "飞书审批超时，已拒绝" : "飞书审批已拒绝" };
 		}
+		const current = this.deps.routeForSessionId(sessionId);
+		if (!current || current.conversationKey !== route.conversationKey || current.runId !== route.runId) {
+			return { kind: "deny", reason: "原请求已结束，工具授权已失效" };
+		}
 		if (decision.choice === "always") this.rememberAlways(route, patterns, decision.operatorId, sessionId);
 		else if (decision.choice === "session") this.rememberSession(sessionId, patterns);
 		return ALLOW;

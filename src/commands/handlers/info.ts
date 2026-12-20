@@ -5,7 +5,7 @@ import type { CommandHandler } from "../dispatch.js";
 import type { CommandServices } from "./services.js";
 import { formatTimeInZone, resolvePaths } from "../../config.js";
 import { formatUsageWeek } from "../../runtime/usage-ledger.js";
-import { formatDoctor, runDoctor } from "../../runtime/doctor.js";
+import { formatDoctor, probeAppPermission, runDoctor } from "../../runtime/doctor.js";
 import { buildHelpCard } from "../cards.js";
 import { COMMANDS, formatCommandHelp, formatHelpText } from "../registry.js";
 import { buildUsageCard, formatUsageReport } from "../usage-card.js";
@@ -60,8 +60,9 @@ export function infoCommands(svc: CommandServices): Record<string, CommandHandle
 				"（每条丢弃的完整上下文见日志 feishu.pipeline.drop）",
 			].join("\n"));
 		},
-		"/feishu doctor": ({ args, reply, isAdmin }) => {
-			const checks = runDoctor({ config: svc.rt.config, paths: resolvePaths(svc.rt.homeDir), transport: svc.rt.transport, diagnostics: svc.diagnosticsContext() });
+		"/feishu doctor": async ({ args, reply, isAdmin }) => {
+			const appPermission = isAdmin ? await probeAppPermission(svc.rt.config, svc.rt.transport) : undefined;
+			const checks = runDoctor({ config: svc.rt.config, paths: resolvePaths(svc.rt.homeDir), transport: svc.rt.transport, diagnostics: svc.diagnosticsContext(), appPermission });
 			// 默认结论版（只看异常）；`full` 才列全部 19 项。
 			// detail 里有宿主路径、配置字段、放行规则名：只给管理员看，其他人只看结论。
 			const full = args[0]?.toLowerCase() === "full";

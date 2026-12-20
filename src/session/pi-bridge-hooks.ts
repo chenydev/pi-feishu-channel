@@ -417,16 +417,16 @@ export function createBridgeInlineExtension(ctx: BridgeHookContext): InlineBridg
 
 		pi.on("tool_call", async (event: unknown, runtimeCtx: ExtensionRuntimeContext) => {
 			const input = event as { toolCallId?: string; toolName?: string; input?: Record<string, unknown> };
-			if (!input.toolCallId || !input.toolName) return undefined;
+			if (!input?.toolCallId || !input.toolName) return { block: true, reason: "工具事件缺少调用标识或名称" };
 			const sessionId = runtimeCtx.sessionManager.getSessionId();
 			const route = ctx.routeForSessionId(sessionId);
-			// 路由缺失时不拦截：本 hook 只负责本桥管理的会话（无法归属的工具调用不在此列）。
-			if (!route) return undefined;
+			// 此内联扩展只装入飞书子会话。停止或重置后失去路由的迟到调用必须拒绝。
+			if (!route?.runId) return { block: true, reason: "飞书会话没有活动请求，工具调用已拒绝" };
 			ctx.markToolBoundary(sessionId);
-			return ctx.gateToolCall({
+			const decision = await ctx.gateToolCall({
 				conversationKey: route.conversationKey,
 				sessionId,
-				runId: route.runId ?? input.toolCallId,
+				runId: route.runId,
 				toolCallId: input.toolCallId,
 				toolName: input.toolName,
 				paramsText: ctx.redactParams(input.input, input.toolName),
@@ -438,6 +438,12 @@ export function createBridgeInlineExtension(ctx: BridgeHookContext): InlineBridg
 				senderId: route.senderId,
 				allowedOperatorIds: ctx.allowedOperatorIds(),
 			});
+			if (decision?.block) return decision;
+			const latest = ctx.routeForSessionId(sessionId);
+			if (!latest || latest.conversationKey !== route.conversationKey || latest.runId !== route.runId) {
+				return { block: true, reason: "原请求已结束，工具授权已失效" };
+			}
+			return decision;
 		});
 	};
 }

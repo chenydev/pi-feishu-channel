@@ -32,6 +32,8 @@ CI（`.github/workflows/ci.yml`）在 Node 22 和 24 上执行 `npm run lint` �
 
 ### 飞书假服务
 
+`tests/features/continuation.test.ts` 校验续卡开关、代码围栏和换行、首卡拒绝、队列容量不足、磁盘写入失败与中途重启后的逐页投递。`tests/features/cron.test.ts` 用模拟时间检查定时执行、任务归属与审批超时。
+
 `outbox-uncertain.test.ts` 模拟请求写入前后超时和响应丢失，核对服务端实际写入次数、分片与回退路径的 UUID、重启及人工确认。断线补收的开关、分页及准入测试见 `tests/features/history-recovery.test.ts`。
 
 `quoted-messages.test.ts` 通过消息查询返回聊天、消息类型、撤回状态和嵌套正文，核对交给 Pi 的引用内容、跨群和按人隔离、飞书桥重启后 CardKit 引用恢复。

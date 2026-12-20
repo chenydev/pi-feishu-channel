@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -84,6 +84,19 @@ test("定时任务：catchUp=once 时补跑一次", async () => {
 	assert.deepEqual(fires, [{ missed: 2 }]);
 });
 
+test("定时任务：极长停机达到扫描上限时只补跑最新时刻一次，错过次数标为下界", async () => {
+	let now = at("2026-09-01T00:00:00Z");
+	const fires: Array<{ plannedAt: number; missed: number; missedTruncated?: boolean }> = [];
+	const scheduler = new CronScheduler({ now: () => now, timeZone: () => "UTC", catchUp: () => "once", onFire: async (fire) => { fires.push(fire); } });
+	scheduler.add({ expression: "* * * * *", text: "x", chatId: "oc", chatType: "group", creatorId: "ou" });
+	now += 30 * 24 * 60 * 60_000;
+	assert.equal(await scheduler.tick(), 1);
+	assert.equal(await scheduler.tick(), 0);
+	assert.equal(fires[0]?.plannedAt, now);
+	assert.equal(fires[0]?.missedTruncated, true);
+	assert.ok(fires[0]!.missed >= 10_000);
+});
+
 test("定时任务：暂停期间不触发，恢复后从现在起算", async () => {
 	let now = at("2026-09-28T00:00:00Z");
 	let count = 0;
@@ -98,4 +111,185 @@ test("定时任务：暂停期间不触发，恢复后从现在起算", async ()
 	await scheduler.tick();
 	assert.equal(count, 1);
 	assert.equal(scheduler.list()[0]?.missed ?? 0, 0);
+});
+
+test("定时任务：重叠巡检只触发一次，停止等待派发结束", async (t) => {
+	let now = at("2026-09-28T00:00:00Z");
+	let release!: () => void;
+	const barrier = new Promise<void>((resolve) => { release = resolve; });
+	let count = 0;
+	const scheduler = new CronScheduler({ now: () => now, timeZone: () => "UTC", onFire: async () => {
+		count += 1;
+		await barrier;
+	} });
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	scheduler.add({ expression: "* * * * *", text: "x", chatId: "oc", chatType: "group", creatorId: "ou" });
+	scheduler.add({ expression: "* * * * *", text: "y", chatId: "oc", chatType: "group", creatorId: "ou" });
+	scheduler.start();
+	now += 60_000;
+	t.mock.timers.tick(20_000);
+	assert.equal(count, 1);
+	assert.equal(await scheduler.tick(), 0);
+	let stopped = false;
+	const stopping = scheduler.stop().then(() => { stopped = true; });
+	await Promise.resolve();
+	assert.equal(stopped, false);
+	release();
+	await stopping;
+	now += 60_000;
+	t.mock.timers.tick(60_000);
+	assert.equal(count, 1);
+});
+
+test("定时任务：派发前一个任务的等待期间，后续任务暂停、恢复或删除立即生效", async () => {
+	let now = at("2026-09-28T00:00:00Z");
+	let release!: () => void;
+	const barrier = new Promise<void>((resolve) => { release = resolve; });
+	const fired: string[] = [];
+	const scheduler = new CronScheduler({ now: () => now, timeZone: () => "UTC", onFire: async ({ job }) => {
+		fired.push(job.text);
+		await barrier;
+	} });
+	const add = (text: string) => scheduler.add({ expression: "* * * * *", text, chatId: "oc", chatType: "group", creatorId: "ou" });
+	add("first");
+	const pause = add("pause");
+	const remove = add("remove");
+	const resume = add("resume");
+	now += 60_000;
+	const ticking = scheduler.tick();
+	assert.deepEqual(fired, ["first"]);
+	scheduler.setEnabled(pause.id, false);
+	scheduler.remove(remove.id);
+	scheduler.setEnabled(resume.id, false);
+	scheduler.setEnabled(resume.id, true);
+	release();
+	assert.equal(await ticking, 1);
+	assert.deepEqual(fired, ["first"]);
+	assert.equal(scheduler.list().find((job) => job.id === pause.id)?.runs, undefined);
+	now += 60_000;
+	assert.equal(await scheduler.tick(), 2);
+	assert.deepEqual(fired, ["first", "first", "resume"]);
+});
+
+test("定时任务：计划时刻落盘失败可重新触发，成功后重新启动不会重复", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "cron-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "jobs.json");
+	let now = at("2026-09-28T00:00:00Z");
+	let count = 0;
+	const make = () => new CronScheduler({ file, now: () => now, timeZone: () => "UTC", onFire: async () => { count += 1; } });
+	const scheduler = make();
+	const job = scheduler.add({ expression: "* * * * *", text: "x", chatId: "oc", chatType: "group", creatorId: "ou" });
+	rmSync(file);
+	mkdirSync(file);
+	now += 60_000;
+	assert.equal(await scheduler.tick(), 0);
+	assert.equal(count, 0);
+	assert.equal(scheduler.list()[0]?.lastPlannedAt, job.lastPlannedAt);
+	rmSync(file, { recursive: true });
+	assert.equal(await scheduler.tick(), 1);
+	assert.equal(await make().tick(), 0);
+	assert.equal(count, 1);
+});
+
+test("定时任务：同批到期先按任务恢复检查点，结束只更新一次完整快照", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "cron-checkpoint-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "jobs.json");
+	let now = at("2026-09-28T00:00:00Z");
+	const make = (onFire: ConstructorParameters<typeof CronScheduler>[0]["onFire"]) =>
+		new CronScheduler({ file, timeZone: () => "UTC", now: () => now, onFire });
+	const observed: Array<{ advanced: number; runs?: number; snapshot: string }> = [];
+	const scheduler = make(async ({ job }) => {
+		// 每次派发都能从检查点恢复已处理的进度，未派发的任务没有提前推进。
+		const reloaded = make(async () => {});
+		observed.push({ advanced: reloaded.list().filter((item) => item.lastPlannedAt === now).length,
+			runs: reloaded.list().find((item) => item.id === job.id)?.runs, snapshot: readFileSync(file, "utf8") });
+	});
+	for (let i = 0; i < 20; i++) scheduler.add({ expression: "* * * * *", text: String(i), chatId: "oc", chatType: "group", creatorId: "ou" });
+	const before = readFileSync(file, "utf8");
+	now += 60_000;
+	assert.equal(await scheduler.tick(), 20);
+	assert.deepEqual(observed, Array.from({ length: 20 }, (_, index) => ({ advanced: index + 1, runs: 1, snapshot: before })));
+	assert.notEqual(readFileSync(file, "utf8"), before);
+	assert.deepEqual(readdirSync(`${file}.checkpoints`), []);
+	assert.equal(await make(async () => assert.fail("重启重复派发")).tick(), 0);
+});
+
+test("定时任务：异步检查点期间暂停、恢复或删除不会被旧进度覆盖", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "cron-checkpoint-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "jobs.json");
+	let now = at("2026-09-28T00:00:00Z");
+	const fired: string[] = [];
+	const make = () => new CronScheduler({ file, timeZone: () => "UTC", now: () => now, onFire: async ({ job }) => { fired.push(job.text); } });
+	const scheduler = make();
+	const add = (text: string) => scheduler.add({ expression: "* * * * *", text, chatId: "oc", chatType: "group", creatorId: "ou" });
+	const pause = add("pause");
+	const remove = add("remove");
+	const resume = add("resume");
+	add("keep");
+	now += 60_000;
+	const ticking = scheduler.tick();
+	scheduler.setEnabled(pause.id, false);
+	scheduler.remove(remove.id);
+	scheduler.setEnabled(resume.id, false);
+	scheduler.setEnabled(resume.id, true);
+	assert.equal(await ticking, 1);
+	assert.deepEqual(fired, ["keep"]);
+	const restored = make();
+	assert.equal(restored.list().find((job) => job.id === pause.id)?.runs, undefined);
+	now += 60_000;
+	assert.equal(await restored.tick(), 2);
+	assert.deepEqual(fired, ["keep", "resume", "keep"]);
+});
+
+
+test("定时任务：损坏的检查点仅暂停该任务，其他任务仍恢复已派发进度", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "cron-checkpoint-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "jobs.json");
+	let now = at("2026-09-28T00:00:00Z");
+	let count = 0;
+	const make = (onFire: ConstructorParameters<typeof CronScheduler>[0]["onFire"]) =>
+		new CronScheduler({ file, timeZone: () => "UTC", now: () => now, onFire });
+	let recovered: CronScheduler | undefined;
+	const scheduler = make(async () => {
+		count += 1;
+		if (count !== 2) return;
+		const { generation } = JSON.parse(readFileSync(file, "utf8"));
+		writeFileSync(join(`${file}.checkpoints`, `${first.id}.${generation}.json`), "{");
+		recovered = make(async () => {});
+	});
+	const add = (text: string) => scheduler.add({ expression: "* * * * *", text, chatId: "oc", chatType: "group", creatorId: "ou" });
+	const first = add("first");
+	const second = add("second");
+	now += 60_000;
+	assert.equal(await scheduler.tick(), 2);
+	assert.equal(count, 2);
+	assert.equal(recovered?.list().find((job) => job.id === first.id)?.enabled, false);
+	assert.equal(recovered?.list().find((job) => job.id === second.id)?.lastPlannedAt, now);
+	assert.equal(await recovered?.tick(), 0);
+});
+
+test("定时任务：开始写检查点后停止，等待当前派发，余下任务重启继续", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "cron-stop-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	let now = 0;
+	const fired: string[] = [];
+	const make = () => new CronScheduler({
+		file: join(dir, "jobs.json"), now: () => now, timeZone: () => "UTC",
+		onFire: async ({ job }) => { fired.push(job.text); },
+	});
+	const scheduler = make();
+	for (const text of ["first", "second"]) {
+		scheduler.add({ text, expression: "* * * * *", chatId: "oc", chatType: "group", creatorId: "ou" });
+	}
+	now = 60_000;
+	const ticking = scheduler.tick();
+	await scheduler.stop();
+	assert.equal(await ticking, 1);
+	assert.deepEqual(fired, ["first"]);
+	assert.equal(await make().tick(), 1);
+	assert.deepEqual(fired, ["first", "second"]);
 });

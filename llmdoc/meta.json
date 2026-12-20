@@ -1,18 +1,18 @@
 {
   "schema": "llmdoc.meta/v4",
   "baseline": {
-    "surfaceDigest": "sha256:4f04896ada1e363a39e246950bee8476596d6e5095df0eb2a227fb6aa27b887e",
-    "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f",
-    "verifiedAt": "2026-12-17T14:05:58.237Z"
+    "surfaceDigest": "sha256:b5e76e5f5cf951fe0acfc9025913640f50074e18db643d8ee579139628559e3d",
+    "hintRevision": "9b6d2931068c5420faf1a1755ec8b740cc4527cd",
+    "verifiedAt": "2026-12-18T01:45:29.515Z"
   },
   "documents": {
     "roadmap/adopt.mdx": {
-      "codeDigest": "sha256:cce74e0d3643fe3678f46811aa28d903a6d62b2f7a0a495e7afe8095e52908ff",
-      "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f"
+      "codeDigest": "sha256:79bbaa159b308587eef3e440346f6deec0a39be7a45df823ff6721dc871d2fc1",
+      "hintRevision": "9b6d2931068c5420faf1a1755ec8b740cc4527cd"
     },
     "roadmap/simplify.mdx": {
-      "codeDigest": "sha256:fa46b80a2927a3d1bdb040d9c2080d90aa57d17f42ef2f882746b3cc06edfa77",
-      "hintRevision": "c97accf511c3f2d571a15c7e9a063209b1ed922f"
+      "codeDigest": "sha256:35dc252048016c0bb92ef34a881e0f25ec591cd0bb81c48858c9a441359bf459",
+      "hintRevision": "9b6d2931068c5420faf1a1755ec8b740cc4527cd"
     }
   },
   "convergence": {

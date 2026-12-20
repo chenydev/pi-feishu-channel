@@ -104,26 +104,28 @@ test("子会话钩子：tool_call 在有路由时经审批 gate，并原样返�
 	assert.equal(calls.gated.length, 2);
 });
 
-test("子会话钩子：无路由的会话不拦截（不越权管其他工具的调用）", async () => {
+test("子会话钩子：停止或重置后没有活动路由时拒绝调用", async () => {
 	const { api, handlers } = fakePi();
 	const { ctx, calls } = fakeCtx(undefined);
 	createBridgeInlineExtension(ctx)(api);
 	const handler = handlers.get("tool_call")![0];
 
 	const result = await handler({ toolCallId: "tc9", toolName: "bash", input: {} }, RUNTIME);
-	assert.equal(result, undefined);
+	assert.deepEqual(result, { block: true, reason: "飞书会话没有活动请求，工具调用已拒绝" });
+	ctx.routeForSessionId = () => ({ ...ROUTE, runId: undefined });
+	assert.deepEqual(await handler({ toolCallId: "tc10", toolName: "write" }, RUNTIME), result);
 	assert.equal(calls.gated.length, 0);
 	assert.equal(calls.marked.length, 0);
 });
 
-test("子会话钩子：缺少 toolCallId/toolName 的事件直接放行", async () => {
+test("子会话钩子：缺少 toolCallId/toolName 的事件拒绝执行", async () => {
 	const { api, handlers } = fakePi();
 	const { ctx, calls } = fakeCtx(ROUTE);
 	createBridgeInlineExtension(ctx)(api);
 	const handler = handlers.get("tool_call")![0];
 
-	assert.equal(await handler({ toolName: "bash" }, RUNTIME), undefined);
-	assert.equal(await handler({ toolCallId: "tc" }, RUNTIME), undefined);
+	assert.deepEqual(await handler({ toolName: "bash" }, RUNTIME), { block: true, reason: "工具事件缺少调用标识或名称" });
+	assert.deepEqual(await handler({ toolCallId: "tc" }, RUNTIME), { block: true, reason: "工具事件缺少调用标识或名称" });
 	assert.equal(calls.gated.length, 0);
 });
 
@@ -317,4 +319,19 @@ test("子会话钩子：feishu_ask 发出提问就返回并结束本轮（termin
 	ctx.askChoice = async () => ({ status: "unavailable", detail: "没有活动会话" });
 	const failed = await ask.execute("tc-2", { question: "选哪个？", options: ["A", "B"] }, undefined, undefined, RUNTIME) as { terminate?: boolean; isError?: boolean };
 	assert.deepEqual([failed.isError, failed.terminate], [true, undefined], "提问失败时不结束本轮，让模型改用文字");
+});
+
+test("子会话钩子：等待审批期间执行轮次已变化，迟到的批准不能放行", async () => {
+	const { api, handlers } = fakePi();
+	const { ctx } = fakeCtx(ROUTE);
+	let active = ROUTE;
+	ctx.routeForSessionId = () => active;
+	ctx.gateToolCall = async () => {
+		active = { ...ROUTE, runId: "next-run" };
+		return undefined;
+	};
+	createBridgeInlineExtension(ctx)(api);
+	const handler = handlers.get("tool_call")![0];
+	const result = await handler({ toolCallId: "tc-late", toolName: "bash", input: {} }, RUNTIME);
+	assert.deepEqual(result, { block: true, reason: "原请求已结束，工具授权已失效" });
 });

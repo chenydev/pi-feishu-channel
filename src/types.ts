@@ -290,6 +290,7 @@ export interface BridgeConfig {
 	 * 需要应用具备 `cardkit:card:write` 权限；也可用环境变量 FEISHU_STREAMING_CARD=1 临时启用。
 	 */
 	streamingCard?: {
+		continuation?: boolean;
 		enabled: boolean;
 		throttleMs: number;
 		/** 打字机参数：每次上屏间隔（毫秒）。平台默认 70，越小越快。 */
@@ -512,6 +513,7 @@ export interface SendOptions {
 }
 
 export interface SendResult {
+	needsReview?: boolean;
 	success: boolean;
 	messageId?: string;
 	error?: string;

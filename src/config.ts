@@ -201,7 +201,12 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 	if (existsSync(paths.configFile)) {
 		try { chmodSync(paths.configFile, 0o600); } catch { /* 只读文件系统仍由后续读取决定是否可用 */ }
 	}
-	const fileCfg = loadJson<Partial<BridgeConfig> & { footerByChat?: unknown }>(paths.configFile) ?? {};
+	return resolveConfig(loadJson<unknown>(paths.configFile), env);
+}
+
+/** 从已读取的文件内容及环境变量解析配置，不访问文件系统或修改传入对象。 */
+export function resolveConfig(file: unknown, env: NodeJS.ProcessEnv = process.env): BridgeConfig {
+	const fileCfg = structuredClone(file ?? {}) as Partial<BridgeConfig> & { footerByChat?: unknown };
 	delete fileCfg.footerByChat; // 忽略旧版会话覆盖，保留磁盘原值供回滚。
 	const credentials = envAppCredentials(env);
 	if (credentials) {
@@ -242,6 +247,7 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 		// 开关优先级：环境变量 FEISHU_STREAMING_CARD=1/true 可强制打开（便于容器里临时实验），
 		// 否则读配置；两者都没有则用默认（关）。
 		streamingCard: {
+			...(fileCfg.streamingCard?.continuation === true ? { continuation: true } : {}),
 			enabled: envStreamingCardEnabled(env)
 				?? fileCfg.streamingCard?.enabled
 				?? DEFAULT_CONFIG.streamingCard?.enabled
@@ -270,6 +276,8 @@ export function loadConfig(homeDir: string, env: NodeJS.ProcessEnv = process.env
 			...fileCfg.workspaces,
 			aliases: { ...DEFAULT_CONFIG.workspaces?.aliases, ...fileCfg.workspaces?.aliases },
 		},
+		groupPolicyByChat: { ...(fileCfg.groupPolicyByChat ?? DEFAULT_CONFIG.groupPolicyByChat) },
+		groupRules: { ...(fileCfg.groupRules ?? DEFAULT_CONFIG.groupRules) },
 	};
 	merged.groupPolicy = requireGroupPolicy((fileCfg as Record<string, unknown>).groupPolicy ?? merged.groupPolicy, "config.groupPolicy");
 	// 进度档位与数值：非法值直接报错（静默回默认会让「配了 off 却还在发」变成一道谜题）

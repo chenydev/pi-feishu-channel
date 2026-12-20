@@ -116,11 +116,19 @@
 
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
-| `reaction.processingEmoji` | string | `"Typing"` |  | 热加载 | 处理中加在原消息上的表情 |
 | `reaction.enabled` | boolean | `true` |  | 热加载 | 处理消息时在原消息上加表情 |
+
+<details>
+<summary>高级配置（可沿用默认值）</summary>
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
+| `reaction.processingEmoji` | string | `"Typing"` |  | 热加载 | 处理中加在原消息上的表情 |
 | `reaction.failureEmoji` | string | `"CrossMark"` |  | 热加载 | 处理失败时加的表情；空字符串 = 不加 |
 | `reaction.steerEmoji` | string | `"JIAYI"` |  | 热加载 | 忙碌时被并入当前任务的消息加的表情；空字符串 = 用 `processingEmoji` |
 | `reaction.doneEmoji` | string | `"DONE"` |  | 热加载 | 处理完成后加的表情（替换处理中 / 并入表情，`/stop` 中止的不加）；空字符串 = 不加，处理完只撤掉处理中表情 |
+
+</details>
 
 ## `longReply`：超长回答转文件（可选能力，默认关闭）
 
@@ -144,8 +152,16 @@
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
 | `cron.enabled` | boolean | `false` |  | 重启 | 定时任务（只有管理员能增删） |
+
+<details>
+<summary>高级配置（可沿用默认值）</summary>
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
 | `cron.catchUp` | "skip" \| "once" | `"skip"` |  | 重启 | 停机期间错过的触发：`skip` 跳过（下次执行时注明错过了几次）；`once` 补跑一次 |
 | `cron.maxJobs` | number | `20` |  | 重启 | 最多多少个定时任务 |
+
+</details>
 
 ## `rateLimit`：按人限流（默认关闭）
 
@@ -244,10 +260,19 @@
 
 | 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
 |---|---|---|---|---|---|
+| `streamingCard.continuation` | boolean | `false` |  | 热加载 | 超长回答分卡续发。仅在流式卡片启用时生效，关闭时仍按原方式回退全文。 |
 | `streamingCard.enabled` | boolean | `false` | `FEISHU_STREAMING_CARD` | 热加载 | 用流式卡片展示处理过程和最终回答；卡片写不进去时改发普通消息（卡片失败不影响交付）。需要 `cardkit:card:write` 权限 |
 | `streamingCard.throttleMs` | number | `1000`（1 秒） |  | 热加载 | 卡片更新的最短间隔（毫秒） |
+
+<details>
+<summary>高级配置（可沿用默认值）</summary>
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
 | `streamingCard.printFrequencyMs` | number | `50` |  | 热加载 | 打字机效果：每次上屏的间隔（毫秒）。飞书平台默认 70，越小越快 |
 | `streamingCard.printStep` | number | `50` |  | 热加载 | 打字机效果：每次上屏的字数。飞书平台默认 1（500 字要播 35 秒） |
+
+</details>
 
 ## `footer`：回答页脚
 
@@ -281,9 +306,17 @@
 |---|---|---|---|---|---|
 | `progress.mode` | "off" \| "new" \| "all" \| "verbose" | `"new"` | `FEISHU_PROGRESS_MODE` | 热加载 | 处理过程的展示：`off` 不展示；`new` 只在换了工具时加一行；`all` 每次工具调用加一行；`verbose` 同 `all`，参数预览更长 |
 | `progress.showThinking` | boolean | `false` |  | 热加载 | 展示模型的思考过程 |
-| `progress.maxLines` | number | `6` |  | 热加载 | 进度消息最多显示多少行（至少 1） |
 | `progress.previewChars` | number | `40` |  | 热加载 | 每行参数预览的长度（至少 4） |
 | `progress.keepOnFinish` | boolean | `true` |  | 热加载 | 回答完成后保留进度消息；设为 false 时撤回 |
+
+<details>
+<summary>高级配置（可沿用默认值）</summary>
+
+| 字段 | 类型 | 默认 | 环境变量 | 改后 | 说明 |
+|---|---|---|---|---|---|
+| `progress.maxLines` | number | `6` |  | 热加载 | 进度消息最多显示多少行（至少 1） |
+
+</details>
 
 ## `workspaces`：工作区
 

@@ -87,7 +87,7 @@ export class SessionScheduler<S extends SchedulableSession<I>, I> {
 						error: error instanceof Error ? error.message : String(error),
 					});
 				} finally {
-					this.activeItems.delete(session.conversationKey);
+					if (this.activeItems.get(session.conversationKey) === item) this.activeItems.delete(session.conversationKey);
 				}
 			}
 		} finally {

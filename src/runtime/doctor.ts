@@ -5,13 +5,49 @@ import { dirname, join } from "node:path";
 import type { BridgeConfig } from "../types.js";
 import type { ConfigPaths } from "../config.js";
 import { effectiveAdmins } from "../inbound/admit.js";
-import { existsSync as fileExists, readFileSync, statSync } from "node:fs";
+import { existsSync as fileExists, statSync } from "node:fs";
 import { unknownConfigFields } from "../config/schema.js";
 import { enabledFeatures } from "../features/switches.js";
 import { describeApprovalMode, globalApprovalMode } from "../approval/mode.js";
 import { PS_LINK_NAME, PS_MIN_VERSION, type PsLinkStatus } from "../approval/pi-permission-system.js";
+import { loadJsonFile, resolveConfig } from "../config.js";
+import { applyReloadConfig } from "../config/reload.js";
+import { assertApiOk, normalizeApiError } from "../outbound/api-errors.js";
 
 export interface DoctorCheck { name: string; ok: boolean; detail: string }
+
+const hasCredentials = (config: BridgeConfig) => Boolean(config.appId?.trim() && config.appSecret?.trim());
+
+/** 使用现有应用客户端只读查询应用元数据。结果只证明该 API 的可用性。 */
+export async function probeAppPermission(config: BridgeConfig, transport?: {
+	rawRequest(opts: { url: string; method: string; params?: { lang: string } }): Promise<unknown>;
+}): Promise<DoctorCheck> {
+	const name = "app_read_scope";
+	if (!transport || !hasCredentials(config)) return { name, ok: false, detail: "未验证，请先配置凭据并启动飞书桥。" };
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 3_000); });
+		const response = assertApiOk(await Promise.race([transport.rawRequest({
+			url: `/open-apis/application/v6/applications/${config.appId}`, method: "GET", params: { lang: "zh_cn" },
+		}), deadline]), "doctor app read") as { data?: { app?: unknown } };
+		if (!response.data?.app || typeof response.data.app !== "object") {
+			return { name, ok: false, detail: "未验证，应用查询响应缺少应用信息。请检查应用状态。" };
+		}
+		return { name, ok: true, detail: "已验证应用信息读取（application:application:readonly）。" };
+	} catch (error) {
+		const kind = normalizeApiError(error).errorClass;
+		return {
+			name, ok: false,
+			detail: kind === "permission"
+				? "应用信息查询被拒绝，请检查 application:application:readonly 与应用可用范围。也可在 admins 显式配置管理员。"
+				: kind === "auth"
+					? "应用信息查询鉴权失败，请检查当前应用凭据和 Secret 是否已轮换。"
+					: "未验证，应用信息查询失败或超时，请检查网络和应用状态后重试。",
+		};
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
 
 function writable(path: string): boolean {
 	const probe = join(path, `.feishu-doctor-${process.pid}-${randomUUID()}.tmp`);
@@ -31,6 +67,7 @@ export function runDoctor(input: {
 	config: BridgeConfig;
 	paths: ConfigPaths;
 	transport?: { isRunning(): boolean; isConnected(): boolean; getBotIdentity(): { openId?: string } };
+	appPermission?: DoctorCheck;
 	/** 诊断上下文（缺省时相关项写「未验证」，而不是假通过）。 */
 	diagnostics?: {
 		lastErrorClass?: string;
@@ -140,23 +177,56 @@ export function runDoctor(input: {
 			detail: diag.reconnectsLast5m >= 10 ? `连接抖动：近 5 分钟重连 ${diag.reconnectsLast5m} 次` : `近 5 分钟重连 ${diag.reconnectsLast5m} 次`,
 		});
 	}
-	// 配置文件里桥不认识的字段（多半是拼错了，静默不生效）
-	if (fileExists(input.paths.configFile)) {
-		try {
-			const unknown = unknownConfigFields(JSON.parse(readFileSync(input.paths.configFile, "utf8")));
+	// 配置字段、有效性、凭据、待重启项全部依据同一份文件快照。
+	let readSucceeded = false;
+	try {
+		const file = loadJsonFile<Partial<BridgeConfig>>(input.paths.configFile);
+		readSucceeded = true;
+		if (file !== undefined) {
+			const unknown = unknownConfigFields(file);
 			statusLines.push({
 				name: "config_fields",
 				ok: unknown.length === 0,
-				detail: unknown.length ? `不认识的字段（拼错了？）：${unknown.slice(0, 8).join("、")}${unknown.length > 8 ? " …" : ""}` : "全部字段可识别",
+				detail: unknown.length ? `存在 ${unknown.length} 个未知字段，请对照配置参考检查 config.json 中的拼写或旧字段。` : "全部字段可识别",
 			});
-		} catch { statusLines.push({ name: "config_fields", ok: false, detail: "config.json 不是合法 JSON" }); }
+			const simple = file?.groupPolicyByChat;
+			const rules = file?.groupRules;
+			const conflicts = simple && typeof simple === "object"
+				? Object.keys(simple).filter((key) => rules?.[key]?.policy !== undefined && rules[key].policy !== simple[key]).length : 0;
+			const globalConflict = file?.defaultGroupPolicy !== undefined && file.groupPolicy !== undefined && file.defaultGroupPolicy !== file.groupPolicy;
+			statusLines.push({
+				name: "legacy_config", ok: !conflicts && !globalConflict,
+				detail: conflicts || globalConflict
+					? `存在 ${conflicts} 处群策略冲突${globalConflict ? "及全局默认策略冲突" : ""}。旧字段仍优先，请备份后统一 groupPolicy 与 groupRules，并核对准入。`
+					: "未发现旧群策略冲突",
+			});
+		}
+		const next = resolveConfig(file);
+		statusLines.push({
+			name: "config_validity", ok: true, detail: "配置文件及环境变量校验通过。",
+		}, {
+			name: "config_credentials", ok: hasCredentials(next),
+			detail: hasCredentials(next) ? "当前部署凭据已配置" : "当前部署凭据缺失或为空白，请同时检查 FEISHU_APP_ID 与 FEISHU_APP_SECRET。",
+		});
+		if (input.transport?.isRunning()) {
+			const delta = applyReloadConfig(structuredClone(input.config), next);
+			statusLines.push({
+				name: "config_pending_restart", ok: delta.restartRequired.length === 0,
+				detail: delta.restartRequired.length
+					? `需重启生效：${delta.restartRequired.join("、")}。${delta.restartRequired.some((key) => key === "appId" || key === "domain") ? "切换应用或域名须使用独立 FEISHU_CHANNEL_HOME。" : "请执行 /feishu:restart，环境变量变更须重启进程或 Pod。"}`
+					: "无待重启字段",
+			});
+		}
+	} catch {
+		if (!readSucceeded) statusLines.push({ name: "config_fields", ok: false, detail: "config.json 无法读取或不是合法 JSON" });
+		statusLines.push({ name: "config_validity", ok: false, detail: "配置文件或环境变量校验失败，请在本机根据配置参考修正；未应用新配置。" });
 	}
 
 	return [
 		...psLines,
 		...statusLines,
-		{ name: "credentials", ok: Boolean(input.config.appId && input.config.appSecret), detail: input.config.appId && input.config.appSecret ? "已配置" : "缺少飞书应用凭据，请检查 FEISHU_APP_ID 和 FEISHU_APP_SECRET" },
-		{ name: "transport", ok: Boolean(input.transport?.isRunning()), detail: input.transport?.isConnected() ? "WS 已连接" : input.transport?.isRunning() ? "运行中但未连接" : "未启动" },
+		{ name: "credentials", ok: hasCredentials(input.config), detail: hasCredentials(input.config) ? "已配置" : "缺少飞书应用凭据，请检查 FEISHU_APP_ID 和 FEISHU_APP_SECRET" },
+		{ name: "transport", ok: Boolean(input.transport?.isConnected()), detail: input.transport?.isConnected() ? "WS 已连接" : input.transport?.isRunning() ? "运行中但未连接，请检查网络与应用长连接设置" : "未启动，请执行 /feishu:start" },
 		{ name: "bot_identity", ok: Boolean(input.transport?.getBotIdentity().openId), detail: input.transport?.getBotIdentity().openId ? "已获取" : "未取得 open_id" },
 		{ name: "session_dir", ok: existsSync(input.paths.sessionDir) && writable(input.paths.sessionDir), detail: input.paths.sessionDir },
 		{ name: "outbox_dir", ok: existsSync(outboxParent) && writable(outboxParent), detail: outboxParent },
@@ -190,6 +260,7 @@ export function runDoctor(input: {
 		})()] : []),
 		// 权限范围在未实际探测前写「未验证」，不假装通过，也不自动发送测试消息
 		{ name: "feishu_scopes", ok: false, detail: "未验证（需要真实调用才能确认租户权限；本诊断不会发送测试消息）" },
+		...(input.appPermission ? [input.appPermission] : []),
 		// 信息项，不判对错：列出打开了哪些默认关闭的能力
 		(() => {
 			const features = enabledFeatures(input.config);

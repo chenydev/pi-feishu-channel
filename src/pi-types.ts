@@ -10,6 +10,7 @@ export interface ExtensionUI {
 export interface ExtensionCommandContext {
 	cwd: string;
 	session: unknown;
+	ui?: ExtensionUI;
 }
 
 export interface ExtensionRuntimeContext {

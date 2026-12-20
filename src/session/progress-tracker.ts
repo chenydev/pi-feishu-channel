@@ -111,6 +111,12 @@ export class ProgressTracker {
 	 * 行不可变也是连续重复行能安全折叠成 `(×N)` 的前提。
 	 */
 	private readonly states = new Map<string, ProgressState>();
+	/** 全局工具事件可能只有 sessionId。按会话保留已结束轮次最近 512 个调用 ID。 */
+	private readonly retiredCalls = new WeakMap<ProgressTarget, Set<string>>();
+
+	hasRetiredCall(sess: ProgressTarget, id: string): boolean {
+		return this.retiredCalls.get(sess)?.has(id) ?? false;
+	}
 	private readonly minIntervalMs = 1500;
 
 	constructor(private readonly deps: ProgressTrackerDeps) {}
@@ -121,6 +127,27 @@ export class ProgressTracker {
 
 	get(key: string): ProgressState | undefined {
 		return this.states.get(key);
+	}
+
+	async discard(key: string): Promise<void> {
+		const messageId = this.states.get(key)?.messageId;
+		this.states.delete(key);
+		// 在第一次 await 前关闭旧草稿入口。后续清理仅按旧消息 ID 操作。
+		await this.deps.liveChannel?.claimFinalTarget(key);
+		if (messageId) await this.recallStale(messageId);
+	}
+
+	async recallStale(messageId: string): Promise<void> {
+		try {
+			await this.drain(messageId);
+			if (!await this.deps.recallMessage?.(messageId)) {
+				await this.deps.editMessage?.(messageId, "处理已结束。");
+			}
+		} catch {
+			// 平台清理失败不影响新会话。
+		} finally {
+			this.release(messageId);
+		}
 	}
 
 	clear(): void {
@@ -193,7 +220,7 @@ export class ProgressTracker {
 	}
 
 	async render(sess: ProgressTarget, st: ProgressState): Promise<void> {
-		if (!this.deps.editMessage) return;
+		if (this.states.get(sess.conversationKey) !== st || !this.deps.editMessage) return;
 		if (this.mode === "off") return;
 		// 非卡片模式下进度消息同时是流式草稿的载体：一旦开始吐正文，进度就得让位，
 		// 否则编辑会把已经流出的答案覆盖回进度块。
@@ -217,6 +244,10 @@ export class ProgressTracker {
 		try {
 			st.shownUpTo = st.lines.length;
 			const sent = await this.deps.sender.send(sess.chatId, this.currentProgressText(st), { replyTo: st.replyTo, threadId: st.threadId });
+			if (this.states.get(sess.conversationKey) !== st) {
+				if (sent.success && sent.messageId) await this.recallStale(sent.messageId);
+				return;
+			}
 			if (!sent.success || !sent.messageId) {
 				this.deps.log?.("warn", "feishu.progress.lazy_create_failed", { chatId: sess.chatId, error: sent.error });
 				return;
@@ -296,6 +327,10 @@ export class ProgressTracker {
 		}
 		try {
 			const sent = await this.deps.sender.send(sess.chatId, text, { replyTo: st.replyTo, threadId: st.threadId });
+			if (this.states.get(sess.conversationKey) !== st) {
+				if (sent.success && sent.messageId) await this.recallStale(sent.messageId);
+				return;
+			}
 			if (!sent.success || !sent.messageId) {
 				this.deps.log?.("warn", "feishu.progress.roll_failed", { chatId: sess.chatId, error: sent.error });
 				return;
@@ -332,6 +367,13 @@ export class ProgressTracker {
 	 * 注意：被 final 复用的进度消息（非卡片模式下已吐出正文）不能撤回 —— 它就是答案本体。
 	 */
 	async finish(sess: ProgressTarget, st: ProgressState, outcome: "ok" | "failed" | "stopped"): Promise<void> {
+		if (this.states.get(sess.conversationKey) !== st) return;
+		if (st.seenCallIds.size) {
+			const previous = this.retiredCalls.get(sess) ?? new Set<string>();
+			for (const id of st.seenCallIds) previous.add(id);
+			while (previous.size > 512) previous.delete(previous.values().next().value!);
+			this.retiredCalls.set(sess, previous);
+		}
 		try {
 			this.deps.liveChannel?.discard(sess.conversationKey);
 			// 先标收尾：关掉心跳定时器与迟到回调对同一条消息的写入竞争（renderProgress 会早退）。
@@ -358,7 +400,7 @@ export class ProgressTracker {
 				this.release(messageId);
 			}
 		} finally {
-			this.states.delete(sess.conversationKey);
+			if (this.states.get(sess.conversationKey) === st) this.states.delete(sess.conversationKey);
 		}
 	}
 }

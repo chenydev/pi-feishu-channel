@@ -18,7 +18,7 @@ import { type FieldMeta, fileConfigSchema } from "../src/config/schema.js";
 
 export const REFERENCE_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "configuration.md");
 
-interface Row { path: string; type: string; defaultValue: string; env: string; reload: string; description: string }
+interface Row { advanced?: boolean; path: string; type: string; defaultValue: string; env: string; reload: string; description: string }
 
 function unwrap(schema: z.ZodType): z.ZodType {
 	let current = schema;
@@ -94,6 +94,7 @@ function rowsOf(shape: Record<string, z.ZodType>, prefix: string[], defaults: un
 		}
 		rows.push({
 			path: path.join("."),
+			advanced: meta.advanced,
 			type: typeOf(schema),
 			defaultValue: formatDefault(path, valueAt(defaults, path), meta),
 			env: formatEnv(schema, meta),
@@ -137,7 +138,11 @@ export function renderConfigReference(): string {
 		} else if (meta?.runtime) {
 			runtime.push(...rowsOf({ [key]: schema }, [], defaults, false));
 		} else if (inner instanceof z.ZodObject) {
-			sections.push(`## \`${key}\`：${meta?.description}\n\n${table(rowsOf(inner.shape as Record<string, z.ZodType>, [key], defaults, true))}`);
+			const rows = rowsOf(inner.shape as Record<string, z.ZodType>, [key], defaults, true);
+			const advanced = rows.filter((row) => row.advanced);
+			const common = rows.filter((row) => !row.advanced);
+			const extra = advanced.length ? `\n\n<details>\n<summary>高级配置（可沿用默认值）</summary>\n\n${table(advanced)}\n\n</details>` : "";
+			sections.push(`## \`${key}\`：${meta?.description}\n\n${table(common)}${extra}`);
 		} else {
 			topLevel.push(...rowsOf({ [key]: schema }, [], defaults, false));
 			const value = inner instanceof z.ZodRecord ? unwrap(inner.valueType as z.ZodType) : undefined;

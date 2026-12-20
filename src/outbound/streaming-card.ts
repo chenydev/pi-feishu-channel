@@ -35,6 +35,13 @@ export const STREAM_ELEMENT_ID = "stream";
 /** 页脚（本轮/会话指标）独立元素：与正文分开，飞书侧就是单独一块。 */
 export const METRICS_ELEMENT_ID = "metrics";
 
+export interface ContinuationTarget {
+	cardId: string;
+	messageId: string;
+	sequence: number;
+	maxChars: number;
+}
+
 export interface StreamingCardDeps {
 	rawRequest: (opts: { url: string; method: string; params?: unknown; data?: unknown }) => Promise<unknown>;
 	log?: (level: "debug" | "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
@@ -108,6 +115,21 @@ export class StreamingCard {
 	/** 最终正文超出卡片上限（卡片里只有前段 + 衔接提示）。 */
 	get overflowed(): boolean { return this.overflowedFlag; }
 	get maxCharsLimit(): number { return this.maxChars; }
+
+	/** 排空中间写入，保留收尾能力，直到 Outbox 确认整批入队。 */
+	async prepareHandoff(): Promise<ContinuationTarget | undefined> {
+		if (!this.available) return undefined;
+		this.finalizing = true;
+		this.pendingText = undefined;
+		if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+		await this.writeChain;
+		if (!this.available || !this.cardId || !this.messageId) return undefined;
+		return { cardId: this.cardId, messageId: this.messageId, sequence: this.sequence + 1, maxChars: this.maxChars };
+	}
+
+	commitHandoff(): void {
+		this.finished = true;
+	}
 
 	/** 创建卡片实体并作为回复发出；任一步失败返回 false（调用方应降级到文本通道）。 */
 	async start(target: StreamingCardTarget, initialText = "正在处理…", options?: { withMetrics?: boolean }): Promise<boolean> {

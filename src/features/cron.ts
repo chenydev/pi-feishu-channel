@@ -5,6 +5,7 @@
  * 关闭时 `/cron` 只回复「未启用」。
  */
 import { formatTimeInZone, resolvePaths } from "../config.js";
+import { admit, isAdminOrOwner, LastSentCache } from "../inbound/admit.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
 import { CronScheduler, parseCronAdd, type CronFire } from "../runtime/cron.js";
 import type { BridgeLogger } from "../runtime/logger.js";
@@ -41,11 +42,11 @@ function cronCommand(rt: BridgeRuntime, log: BridgeLogger, scheduler: CronSchedu
 	const cron = rt.config.cron ?? {};
 	const sub = args[0]?.toLowerCase() ?? "list";
 	const zone = rt.config.timezone;
+	const jobs = scheduler.list(msg.chatId).filter((job) => (job.threadId ?? "") === (msg.threadId ?? ""));
 	if (sub === "list") {
-		const jobs = scheduler.list(msg.chatId);
 		if (jobs.length === 0) return "本会话没有定时任务。/cron add \"0 9 * * 1-5\" <任务内容> 新建（管理员）。";
 		return [
-			`本会话定时任务（${jobs.length}）：`,
+			`本会话定时任务（${jobs.length}，时区 ${zone}）：`,
 			...jobs.map((job) => {
 				const next = job.enabled ? scheduler.nextFor(job) : undefined;
 				return `· ${job.id}　${job.expression}　${job.enabled ? "启用" : "暂停"}${next ? `　下次 ${formatTimeInZone(next, zone)}` : ""}\n　${job.text.slice(0, 60)}`;
@@ -71,7 +72,7 @@ function cronCommand(rt: BridgeRuntime, log: BridgeLogger, scheduler: CronSchedu
 	}
 	const id = args[1];
 	if (!id) return `用法：/cron ${sub} <任务 id>（/cron list 查看）`;
-	const owned = scheduler.list(msg.chatId).some((job) => job.id === id);
+	const owned = jobs.some((job) => job.id === id);
 	if (!owned) return `本会话没有任务 ${id}`;
 	try {
 		if (sub === "rm" || sub === "remove" || sub === "del") return scheduler.remove(id) ? `已删除定时任务 ${id}` : `没有任务 ${id}`;
@@ -84,16 +85,21 @@ function cronCommand(rt: BridgeRuntime, log: BridgeLogger, scheduler: CronSchedu
 }
 
 /** 定时任务触发 → 以创建人身份构造合成消息，走正常会话链路（审批、发送队列、进度全部复用）。 */
-async function fireCronJob(rt: BridgeRuntime, fire: CronFire): Promise<void> {
+export async function fireCronJob(rt: Pick<BridgeRuntime, "config" | "convManager">, fire: CronFire): Promise<void> {
 	if (!rt.convManager) throw new Error("conversation manager unavailable");
-	const { job, plannedAt, missed } = fire;
-	const note = missed > 0 ? `[定时任务 ${job.id}：停机期间错过 ${missed} 次，本次照常执行]\n` : "";
-	await rt.convManager.route({
+	const { job, plannedAt, missed, missedTruncated } = fire;
+	const note = missed > 0 ? `[定时任务 ${job.id}：停机期间错过 ${missedTruncated ? "至少 " : ""}${missed} 次，本次照常执行]\n` : "";
+	const message: FeishuInboundMessage = {
 		messageId: `cron:${job.id}:${plannedAt}`,
 		chatId: job.chatId, chatType: job.chatType, ...(job.threadId ? { threadId: job.threadId } : {}),
 		senderId: job.creatorId, isBot: false, msgType: "text",
 		text: `${note}[定时任务 ${job.id}（${job.expression}）] ${job.text}`,
 		mentions: [], resources: [], raw: undefined, ts: plannedAt,
 		synthetic: true, replyTarget: null,
-	}, { behavior: "queue" });
+	};
+	// 创建人的管理资格及群白名单可能在创建任务后收回。
+	if (!isAdminOrOwner(rt.config, job.creatorId) || !admit(rt.config, message, true, false, new LastSentCache(0)).ok) {
+		throw new Error("定时任务创建人或目标聊天已无权限");
+	}
+	await rt.convManager.route(message, { behavior: "queue" });
 }

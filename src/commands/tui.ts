@@ -3,7 +3,8 @@
  *
  * TUI 是本地操作（能开 TUI 的人本来就持有进程），不做身份校验；飞书侧的同名命令有管理员校验。
  */
-import { saveConfigFields } from "../config.js";
+import { resolvePaths, saveConfigFields } from "../config.js";
+import { formatDoctor, probeAppPermission, runDoctor } from "../runtime/doctor.js";
 import type { ExtensionAPI } from "../pi-types.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
 import type { BridgeLogger } from "../runtime/logger.js";
@@ -22,6 +23,16 @@ export function registerTuiCommands(pi: ExtensionAPI, deps: {
 	pi.registerCommand("feishu:status", {
 		description: "飞书桥状态",
 		handler: () => deps.statusText(),
+	});
+	pi.registerCommand("feishu:doctor", {
+		description: "检查配置、权限与飞书连接（桥未启动时也可检查）",
+		handler: async (_args, ctx) => {
+			const appPermission = await probeAppPermission(rt.config, rt.transport);
+			const checks = runDoctor({ config: rt.config, paths: resolvePaths(rt.homeDir), transport: rt.transport, appPermission });
+			const result = formatDoctor(checks);
+			ctx?.ui?.notify(result, checks.some((check) => !check.ok) ? "warning" : "info");
+			return result;
+		},
 	});
 	pi.registerCommand("feishu:start", {
 		description: "启动飞书桥",

@@ -196,10 +196,10 @@ export default function feishuBridgeExtension(pi: ExtensionAPI, deps: BridgeDeps
 	// （daemon-host 架构下主进程可收到子进程 agent 的工具事件，pi-feishu-link 同款用法）
 	pi.on("tool_execution_start", (event, ctx) => {
 		const sessionId = (ctx as { sessionManager?: { getSessionId(): string } })?.sessionManager?.getSessionId() ?? "";
-		const ev = event as { toolName?: string; args?: unknown };
+		const ev = event as { toolName?: string; args?: unknown; runId?: string };
 		const toolName = ev.toolName ?? "tool";
 		const toolCallId = typeof (ev as { toolCallId?: unknown }).toolCallId === "string" ? (ev as { toolCallId: string }).toolCallId : undefined;
-		rt.convManager?.onToolEvent(sessionId, toolName, "start", (ev.args ?? {}) as Record<string, unknown>, toolCallId);
+		rt.convManager?.onToolEvent(sessionId, toolName, "start", (ev.args ?? {}) as Record<string, unknown>, toolCallId, ev.runId);
 	});
 	pi.on("tool_execution_end", (event, ctx) => {
 		const sessionId = (ctx as { sessionManager?: { getSessionId(): string } })?.sessionManager?.getSessionId() ?? "";

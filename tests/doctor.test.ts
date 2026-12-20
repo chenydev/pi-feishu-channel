@@ -1,11 +1,107 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { resolvePaths } from "../src/config.js";
-import { formatDoctor, runDoctor } from "../src/runtime/doctor.js";
+import { loadConfig, resolvePaths } from "../src/config.js";
+import { formatDoctor, probeAppPermission, runDoctor } from "../src/runtime/doctor.js";
 import { DEFAULT_CONFIG } from "../src/types.js";
+
+test("doctor：检测磁盘旧策略冲突、待重启字段和空白凭据，不改变运行态或回显值", () => {
+	const home = mkdtempSync(join(tmpdir(), "doctor-config-"));
+	try {
+		const paths = resolvePaths(home);
+		mkdirSync(join(paths.configFile, ".."), { recursive: true });
+		writeFileSync(paths.configFile, JSON.stringify({
+			appId: "app", appSecret: "old-secret", groupPolicy: "mention",
+			runIdleTimeoutMs: 30_000,
+		}));
+		const config = loadConfig(home, {});
+		writeFileSync(paths.configFile, JSON.stringify({
+			appId: "app", appSecret: " \t", groupPolicy: "mention", defaultGroupPolicy: "open",
+			groupPolicyByChat: { sensitiveChat: "mention" }, groupRules: { sensitiveChat: { policy: "open" } },
+			runIdleTimeoutMs: 60_000,
+		}));
+		const report = runDoctor({
+			config, paths,
+			transport: { isRunning: () => true, isConnected: () => false, getBotIdentity: () => ({}) },
+		});
+		assert.equal(report.find((c) => c.name === "config_credentials")?.ok, false);
+		assert.equal(report.find((c) => c.name === "legacy_config")?.ok, false);
+		assert.equal(report.find((c) => c.name === "transport")?.ok, false);
+		assert.match(report.find((c) => c.name === "config_pending_restart")?.detail ?? "", /runIdleTimeoutMs/);
+		assert.equal(config.runIdleTimeoutMs, 30_000);
+		assert.doesNotMatch(formatDoctor(report), /old-secret|sensitiveChat/);
+		writeFileSync(paths.configFile, JSON.stringify({ appId: "app", appSecret: "new-secret", progress: { mode: "sensitive-value" } }));
+		const bad = runDoctor({ config, paths });
+		assert.equal(bad.find((c) => c.name === "config_validity")?.ok, false);
+		assert.doesNotMatch(formatDoctor(bad), /new-secret|sensitive-value/);
+	} finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("doctor：只读取一次磁盘配置，不修改配置文件权限，所有检查基于同一次读取", (t) => {
+	const home = mkdtempSync(join(tmpdir(), "doctor-readonly-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const paths = resolvePaths(home);
+	mkdirSync(join(paths.configFile, ".."), { recursive: true });
+	writeFileSync(paths.configFile, JSON.stringify({ runIdleTimeoutMs: 60_000, unknownField: true }));
+	chmodSync(paths.configFile, 0o640);
+	const config = { ...DEFAULT_CONFIG, runIdleTimeoutMs: 30_000 };
+	const readFile = fs.readFileSync;
+	let reads = 0;
+	const mock = t.mock.method(fs, "readFileSync", ((...args: Parameters<typeof readFile>) => {
+		if (args[0] === paths.configFile) reads++;
+		return readFile(...args);
+	}) as typeof readFile);
+	syncBuiltinESMExports();
+	try {
+		const checks = runDoctor({
+			config, paths,
+			transport: { isRunning: () => true, isConnected: () => true, getBotIdentity: () => ({}) },
+		});
+		assert.equal(reads, 1);
+		assert.equal(statSync(paths.configFile).mode & 0o777, 0o640);
+		assert.equal(checks.find((c) => c.name === "config_fields")?.ok, false);
+		assert.equal(checks.find((c) => c.name === "config_validity")?.ok, true);
+		assert.match(checks.find((c) => c.name === "config_pending_restart")?.detail ?? "", /runIdleTimeoutMs/);
+		assert.equal(config.runIdleTimeoutMs, 30_000);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
+	}
+	writeFileSync(paths.configFile, "{");
+	const checks = runDoctor({ config, paths });
+	assert.equal(checks.find((c) => c.name === "config_fields")?.ok, false);
+	assert.equal(checks.find((c) => c.name === "config_validity")?.ok, false);
+});
+
+test("doctor：应用权限探测仅执行 GET，已证实和拒绝均有具体修复提示，错误正文脱敏", async () => {
+	const config = { ...DEFAULT_CONFIG, appId: "app", appSecret: "sensitive-secret" };
+	const responses = [
+		{ code: 0, data: { app: { name: "sensitive-app" } } },
+		{ code: 99991672, msg: "sensitive-secret" },
+		{ code: 0, data: {} },
+	];
+	const requests: string[] = [];
+	const transport = {
+		rawRequest: async ({ url, method, params }: { url: string; method: string; params?: { lang: string } }) => {
+			assert.equal(url, "/open-apis/application/v6/applications/app");
+			assert.deepEqual(params, { lang: "zh_cn" });
+			requests.push(method);
+			return responses.shift();
+		},
+	};
+	const allowed = await probeAppPermission(config, transport);
+	assert.equal(allowed.ok, true);
+	const denied = await probeAppPermission(config, transport);
+	assert.equal(denied.ok, false);
+	assert.match(denied.detail, /检查 application:application:readonly/);
+	assert.doesNotMatch(allowed.detail + denied.detail, /sensitive/);
+	assert.equal((await probeAppPermission(config, transport)).ok, false);
+	assert.equal((await probeAppPermission({ ...config, appSecret: " " }, transport)).ok, false);
+	assert.deepEqual(requests, ["GET", "GET", "GET"]);
+});
 
 test("doctor：不泄露 secret，逐项报告凭据/连接/身份/目录/管理员", () => {
 	const home = mkdtempSync(join(tmpdir(), "feishu-doctor-"));
@@ -105,7 +201,7 @@ test("doctor：显式 + 隐式都为空时判不通过，并给出两条修复�
 });
 
 test("doctor：开启开通申请时报告审批策略；owner 策略缺归属人判失败", () => {
-	const base = { ...DEFAULT_CONFIG, admins: ["ou_admin"], onboarding: { accessRequest: true } };
+	const base = { ...DEFAULT_CONFIG, admins: ["ou_admin"], onboarding: { accessRequest: true, accessApprovers: "owner" as const } };
 	const missing = runDoctor({ config: base, paths: resolvePaths("/tmp/doctor-acc") }).find((c) => c.name === "access_approvers");
 	assert.equal(missing?.ok, false);
 	assert.match(missing?.detail ?? "", /仅应用归属人/);

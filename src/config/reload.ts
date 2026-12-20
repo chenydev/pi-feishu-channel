@@ -145,7 +145,11 @@ export interface ReloadResult {
  * 文件不合法时抛错，`current` 不动。
  */
 export function reloadConfig(homeDir: string, current: BridgeConfig, env: NodeJS.ProcessEnv = process.env): ReloadResult {
-	const next = loadConfig(homeDir, env);
+	return applyReloadConfig(current, loadConfig(homeDir, env));
+}
+
+/** 对已解析的配置应用热加载规则，无需重新读取磁盘。 */
+export function applyReloadConfig(current: BridgeConfig, next: BridgeConfig): ReloadResult {
 	const applied: string[] = [];
 	const restartRequired: string[] = [];
 	const target = current as unknown as Record<string, unknown>;

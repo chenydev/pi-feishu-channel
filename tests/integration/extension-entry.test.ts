@@ -307,6 +307,14 @@ test("入口·启动：TUI 模式不自动连飞书、不接管 SIGTERM，/feish
 		assert.ok(h.hasLog("feishu.bridge.autostart_skipped"));
 		assert.ok(!h.hasLog("bridge started"), "TUI 模式不应自动启动");
 		assert.match(h.pi.statuses.get("feishu-bridge") ?? "", /未启动.*\/feishu:start/);
+		let notification: string | undefined;
+		const doctor = await h.pi.commands.get("feishu:doctor")?.handler("", {
+			cwd: h.home, session: undefined, ui: { notify: (message: string) => { notification = message; }, setStatus() {} },
+		} as never, []);
+		assert.equal(notification, doctor);
+		assert.match(String(doctor), /config_credentials: 当前部署凭据已配置/);
+		assert.match(String(doctor), /transport: 未启动/);
+		assert.match(String(doctor), /app_read_scope: 未验证/);
 		assert.equal(process.listenerCount("SIGTERM"), before, "SIGTERM 交给 pi 的 TUI 处理");
 		// 工具调用照常放行（TUI 自己的会话不经飞书审批）
 		assert.equal(await h.pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: { command: "rm -rf x" } }, { sessionManager: { getSessionId: () => "tui-session" } }), undefined);

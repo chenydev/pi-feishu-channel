@@ -15,6 +15,19 @@ code:
     - src/outbound/sender.ts
     - src/outbound/streaming-card.ts
     - src/session/run-executor.ts
+    - src/session/progress-tracker.ts
+    - src/session/pi-bridge-hooks.ts
+    - src/session/session-lifecycle.ts
+    - src/approval/ps-authorizer.ts
+    - src/outbound/markdown-chunks.ts
+    - src/commands/tui.ts
+    - tests/pi-bridge-hooks.test.ts
+    - tests/ps-authorizer.test.ts
+    - tests/features/continuation.test.ts
+    - tests/markdown-chunks.test.ts
+    - src/config.ts
+    - src/config/reload.ts
+    - tests/doctor.test.ts
     - src/session/turn-input.ts
     - src/runtime/doctor.ts
     - src/runtime/card-quotes.ts
@@ -50,9 +63,12 @@ code:
 
 ## P1 · 输出隔离、长回答和配置体检
 
-- [ ] **B3 请求级隔离。** 参考 Connector 的输出过滤。沿执行轮次、会话代次、目标聊天和话题检查卡片更新、进度、最终文本及审批回调。模拟两个群并发、重置后旧轮迟到、停止后回调、切换工作区，旧输出不得进入新会话。保留可追踪的丢弃原因，不记录正文。
-- [ ] **B4a 长回答续卡。** 参考 [pi-feishu-bridge 3.1.1](https://pi.dev/packages/pi-feishu-bridge)。复用既有分片和 Outbox，在 B1 通过后试点。按段落及代码围栏拆分，续卡只能投递未完成部分。用长代码、多字节字符、卡片中途失败和重启验证正文完整且无重复。关闭后使用既有长文回退。
-- [ ] **B4b 配置体检。** 参考 [Su 0.8.79](https://pi.dev/packages/@suwenguang/pi-feishu-bridge) 的引导式配置，把凭据缺失、权限不足、旧字段冲突、需重启项和连接状态放进现有 doctor。输出修复步骤，不回显密钥、不自动扩权。覆盖缺项、纯空白、权限不足和正常配置。
+**B3、B4a 和 B4b 本地完成。** 初版通过全量测试 1010/1010、配置文档生成检查和链接检查，随后审查完善续卡与体检，本轮 `npm run check` 全量通过（1023/1023）。
+
+- [x] **B3 请求级隔离。** 全局事件按当前会话和轮次匹配，无法定位路由时拒绝向飞书发送或授权。重置时先关闭旧进度入口，随后按旧消息 ID 撤回或收尾，迟到的进度发送结果也只清理各自旧消息，不影响新轮次。旧工具进度事件按会话保留最近 512 个已结束轮次的调用 ID，超过该边界的历史 ID 不再追踪。参考 Connector 的输出过滤。
+- [x] **B4a 长回答续卡。** `streamingCard.continuation` 默认关闭，开启后按卡片容量合并相邻短 Markdown 段，保留原始围栏及换行，整批页面写入 Outbox 后才结束首卡。入队失败时使用同一去重键尝试普通消息投递，两次入队均失败时首卡尽力保留回答前缀及失败提示，同时保留 pending 供原有恢复流程处理。pending 记录请求，完整回答可能未持久化。首卡送达结果不明确时进入待核查，避免自动重复发送全文。关闭后使用既有长文回退。参考 [pi-feishu-bridge 3.1.1](https://pi.dev/packages/pi-feishu-bridge)。
+- [x] **B4b 配置体检。** 增加 TUI `/feishu:doctor`，可在桥未启动时检查磁盘配置与凭据。现有 doctor 增加应用读取探测和可操作诊断，未实际探测的权限继续标为未验证。每次诊断仅读取一次磁盘配置，配置校验和待重启差异复用同一解析快照，诊断不修改配置文件权限。参考 [Su 0.8.79](https://pi.dev/packages/@suwenguang/pi-feishu-bridge)。
+- [ ] **真实飞书验收。** 核对并发会话隔离、首卡及续卡的实际送达和配置体检结果，使用获授权的独立飞书应用复验。
 
 ## P2 · 简化飞书内操作
 

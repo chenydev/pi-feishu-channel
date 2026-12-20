@@ -6,7 +6,8 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { atomicWriteFile } from "../runtime/atomic-file.js";
 import { randomUUID } from "node:crypto";
 import type { SendOptions, SendResult } from "../types.js";
-import { feishuMessageTypeForMedia, isPreparedMedia, type PreparedDelivery, type PreparedMediaSend, type PreparedSend } from "./sender.js";
+import type { ContinuationTarget } from "./streaming-card.js";
+import { prepareCardPages, feishuMessageTypeForMedia, isPreparedMedia, type PreparedDelivery, type PreparedMediaSend, type PreparedSend } from "./sender.js";
 import type { ValidatedArtifact } from "./artifact.js";
 
 // 飞书发送/回复 UUID 去重窗口为 1 小时，留 5 分钟给网络往返和时钟偏差。
@@ -52,6 +53,7 @@ export interface OutboxStats {
 }
 
 export interface EnqueueOptions {
+	continuation?: ContinuationTarget;
 	/** 卡片最终更新结果未知，备用正文只留待人工核对。 */
 	needsReview?: boolean;
 	dedupeKey: string;
@@ -130,7 +132,9 @@ export class Outbox {
 
 	/** 先将所有 chunk 原子写入，再允许调用方确认本轮已可靠保存。 */
 	enqueue(chatId: string, content: string, opts: SendOptions, meta: EnqueueOptions): string[] {
-		const prepared = this.deps.prepare(chatId, content, opts);
+		const prepared = meta.continuation
+			? prepareCardPages(chatId, content, opts, meta.continuation, meta.laneKey)
+			: this.deps.prepare(chatId, content, opts);
 		if (prepared.length === 0) return [];
 		const existing = this.entriesFor(meta.dedupeKey).sort((a, b) => a.createdAt - b.createdAt);
 		if (existing.some((entry) => entry.status === "failed")) throw new Error("outbox dedupe key is terminally failed");
@@ -433,6 +437,10 @@ export class Outbox {
 			if (entry.needsReview) return;
 			try { this.deps.onResult?.(result); } catch { /* 诊断回调不影响投递 */ }
 			entry.updatedAt = this.now();
+			if (result.needsReview) {
+				this.holdForReview(entry);
+				return;
+			}
 			if (result.success) {
 				this.recordLatency(entry);
 				entry.status = "sent";

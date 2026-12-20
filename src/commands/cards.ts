@@ -4,7 +4,7 @@
  * 按钮统一走 `op: "command"`：点击 = 以点击人身份发送该命令（桥侧构造合成消息走同一个命令处理函数），
  * 因此按钮能做的事不会超过"自己打这条命令"能做的事。
  */
-import { COMMANDS, type CommandGroup, type CommandSpec } from "./registry.js";
+import { COMMANDS, helpSections, type CommandSpec } from "./registry.js";
 import type { AccessRequestKind } from "../runtime/access-request.js";
 
 /** 合成命令消息需要的会话上下文（点击回调里拿不到入站消息）。 */
@@ -47,20 +47,25 @@ export interface HelpCardInput extends CommandButtonContext {
 
 /** 分组帮助卡。无参命令做成按钮；管理命令只对管理员展示按钮。 */
 export function buildHelpCard(input: HelpCardInput, specs: readonly CommandSpec[] = COMMANDS): unknown {
-	const groups = new Map<CommandGroup, CommandSpec[]>();
-	for (const spec of specs) groups.set(spec.group, [...(groups.get(spec.group) ?? []), spec]);
 	const elements: unknown[] = [];
-	for (const [group, list] of groups) {
-		elements.push({ tag: "markdown", content: `**${group}**` });
+	for (const [group, list] of helpSections(specs)) {
+		if (!list.length) continue;
+		const section: unknown[] = [];
 		const lines = list.map((spec) => {
 			const aliases = spec.aliases?.length ? `（${spec.aliases.join("、")}）` : "";
 			return `\`${spec.usage}\`${aliases}${spec.adminOnly ? " 〔管理员〕" : ""}　${spec.description}`;
 		});
-		elements.push({ tag: "markdown", text_size: "notation", content: lines.join("\n") });
+		section.push({ tag: "markdown", text_size: "notation", content: lines.join("\n") });
 		const buttons = list
 			.filter((spec) => spec.button && (!spec.adminOnly || input.isAdmin))
 			.map((spec) => commandButton(spec.name, spec.name, input));
-		elements.push(...buttonRows(buttons));
+		section.push(...buttonRows(buttons));
+		const heading = { tag: "markdown", content: `**${group}**` };
+		if (group === "运维") {
+			elements.push({ tag: "collapsible_panel", expanded: false, header: { title: heading }, elements: section });
+		} else {
+			elements.push(heading, ...section);
+		}
 		elements.push({ tag: "hr" });
 	}
 	const extras = (input.piCommands ?? []).filter((command) => command.source !== "extension").slice(0, 30);

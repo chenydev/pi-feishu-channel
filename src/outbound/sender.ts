@@ -6,13 +6,15 @@ import { randomUUID } from "node:crypto";
 import type { BridgeConfig, SendOptions, SendResult } from "../types.js";
 import type { FeishuTransport } from "../inbound/transport.js";
 import { readVerifiedArtifact, type ValidatedArtifact } from "./artifact.js";
-import { chunkMarkdown } from "./markdown-chunks.js";
+import type { ContinuationTarget } from "./streaming-card.js";
+import { chunkCardMarkdown, chunkMarkdown } from "./markdown-chunks.js";
 import { isEditExhausted, isReplyFallbackCode, normalizeApiError, normalizeApiResponse } from "./api-errors.js";
 
 export const MAX_MESSAGE_LENGTH = 16_000;
 const MARKDOWN_HINT_RE = /(```|^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s|\|.*\|)/m;
 
 export interface SenderDeps {
+	onPageDelivered?: (messageId: string, conversationKey: string, text: string) => void;
 	config: BridgeConfig;
 	transport: FeishuTransport;
 	/** 发送成功后回调（用于 LastSentCache 记录 replyToBot 判定）。 */
@@ -31,6 +33,7 @@ interface SendResponse {
 }
 
 export interface PreparedSend {
+	page?: { first?: ContinuationTarget; conversationKey: string; body: string };
 	chatId: string;
 	msgType: "text" | "post";
 	payload: string;
@@ -137,6 +140,17 @@ export function stripMarkdownToPlainText(text: string): string {
 		.trim();
 }
 
+/** 每页独立 UUID，首卡替换已存在的正文元素，续页发送完整的静态卡片。 */
+export function prepareCardPages(chatId: string, content: string, opts: SendOptions, first: ContinuationTarget, conversationKey: string): PreparedSend[] {
+	return chunkCardMarkdown(content, first.maxChars).map((body, index) => ({
+		chatId, opts, msgType: "text",
+		payload: JSON.stringify({ text: body }),
+		plainTextPayload: JSON.stringify({ text: body }),
+		uuid: randomUUID(), contentFallbackUuid: randomUUID(), routeFallbackUuid: randomUUID(),
+		page: { first: index === 0 ? first : undefined, conversationKey, body },
+	}));
+}
+
 export class Sender {
 	private sending = new Map<string, Promise<SendResult>>();
 
@@ -195,7 +209,12 @@ export class Sender {
 		this.sending.set(key, p);
 		try {
 			const result = await p;
-			if (result.success && result.messageId) this.deps.onSent?.(request.chatId, result.messageId);
+			if (result.success && result.messageId) {
+				this.deps.onSent?.(request.chatId, result.messageId);
+				if (!isPreparedMedia(request) && request.page && !request.fallbackRoute) {
+					this.deps.onPageDelivered?.(result.messageId, request.page.conversationKey, request.page.body);
+				}
+			}
 			return result;
 		} finally {
 			this.sending.delete(key);
@@ -259,6 +278,36 @@ export class Sender {
 				checkpoint?.({ fallbackRoute });
 				request.fallbackRoute = fallbackRoute;
 			};
+			if (request.page && !request.fallbackRoute) {
+				const { first, body } = request.page;
+				const element = { tag: "markdown", element_id: "stream", content: body };
+				const payload = JSON.stringify({ schema: "2.0", body: { elements: [element] } });
+				let res: unknown;
+				try {
+					res = first
+						? await this.withTimeout(this.deps.transport.rawRequest({
+							method: "PUT", url: `/open-apis/cardkit/v1/cards/${first.cardId}/elements/stream`,
+							data: { element: JSON.stringify(element), sequence: first.sequence, uuid: request.uuid },
+						}))
+						: await this.rawSend(chatId, "interactive", payload, opts, request.uuid);
+				} catch (error) {
+					const rejected = (error as { response?: { data?: SendResponse } }).response?.data;
+					if (!rejected?.code) throw error;
+					res = rejected;
+				}
+				if (responseSucceeded(res)) return first ? { success: true, messageId: first.messageId } : this.toResult(res);
+				const error = normalizeApiResponse(res);
+				// 首卡已有流式前缀，无法确认覆盖成功时保留原卡及待核查正文。
+				// 即使错误看起来像内容拒绝，也不能绕开这张卡另发相同正文。
+				if (first) return { ...this.toResult(res), needsReview: !error.retryable || error.code === 300301 };
+				const invalidContent = error.errorClass === "content_rejected" &&
+					/invalid|illegal|malformed|unsupported|不合法|格式错误/i.test(error.message);
+				if (!invalidContent && !isReplyFallbackCode(error.code) && error.code !== 300301) {
+					return this.toResult(res);
+				}
+				// 只对明确被拒的这一页降级。换 UUID 前由 Outbox 检查前次发送是否已确认。
+				selectRoute("plain");
+			}
 			const plain = request.fallbackRoute === "plain" || request.fallbackRoute === "plainCreate";
 			let msgType = plain ? "text" as const : request.msgType;
 			let payload = plain ? request.plainTextPayload : request.payload;
@@ -344,7 +393,7 @@ export class Sender {
 		};
 	}
 
-	private async rawSend(chatId: string, msgType: "text" | "post" | "image" | "file" | "media" | "audio", payload: string, opts: SendOptions, uuidValue: string): Promise<unknown> {
+	private async rawSend(chatId: string, msgType: "interactive" | "text" | "post" | "image" | "file" | "media" | "audio", payload: string, opts: SendOptions, uuidValue: string): Promise<unknown> {
 		const req = opts.replyTo
 			? this.deps.transport.rawRequest({
 					url: `/open-apis/im/v1/messages/${opts.replyTo}/reply`,

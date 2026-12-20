@@ -1257,3 +1257,138 @@ test("恢复：同一条消息反复把进程带走时停止自动重放（防�
 		assert.equal(new PendingStore(pendingFile).depth(), 0, "记录要终结，否则下次启动又重来");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("强制重置后旧轮次迟到：不覆盖新一轮输出、进度和审批路由，旁群照常运行", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "run-owner-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const sent: Array<{ chatId: string; text: string }> = [];
+	const completions: Array<(value: string) => void> = [];
+	const callbacks: Array<(ev: unknown) => void> = [];
+	const invalidations: string[] = [];
+	const recalled: string[] = [];
+	const logs: string[] = [];
+	let sid = 0;
+	const manager = new ConversationManager({
+		config: config(), sessionDir: dir, sender: sender(sent) as never,
+		recallMessage: async (id) => { recalled.push(id); return true; },
+		onApprovalInvalidate: ({ reason }) => invalidations.push(reason),
+		log: (_level, event) => logs.push(event),
+		sessionBackend: { async createSession() {
+			const index = sid++;
+			return {
+				sessionId: `sid-${index}`, modelId: "m",
+				prompt: async () => new Promise<string>((resolve) => { completions[index] = resolve; }),
+				subscribe(fn) { callbacks[index] = fn; return () => {}; },
+				async abort() { assert.ok(invalidations.includes("reset")); }, async dispose() {},
+			};
+		} },
+	});
+	const first = message("first");
+	await manager.route(first);
+	await waitUntil(() => Boolean(completions[0]));
+	await manager.resetConversation(first, { force: true });
+	assert.ok(invalidations.includes("reset"));
+	assert.deepEqual(recalled, ["om_1"]);
+	await manager.route(message("next"));
+	await waitUntil(() => Boolean(completions[1]));
+	await manager.route({ ...message("other"), chatId: "oc_other", chatType: "group", threadId: "thread_other" });
+	await waitUntil(() => Boolean(completions[2]));
+	const current = manager.routeForSessionId("sid-1");
+	assert.equal(current?.sourceMessageId, "next");
+	callbacks[0]({ type: "tool_execution_start", toolName: "bash", toolCallId: "late" });
+	completions[0]("旧轮次回答");
+	await waitUntil(() => invalidations.includes("stopped"));
+	assert.deepEqual(manager.routeForSessionId("sid-1"), current);
+	assert.equal(manager.routeForSessionId("sid-2")?.threadId, "thread_other");
+	assert.ok(logs.includes("feishu.conv.stale_output"));
+	completions[2]("旁群回答");
+	completions[1]("当前回答");
+	await waitUntil(() => sent.some((s) => s.text === "当前回答") && sent.some((s) => s.text === "旁群回答"));
+	assert.deepEqual(sent.filter((s) => s.text.endsWith("回答")).sort((a, b) => a.chatId.localeCompare(b.chatId)), [
+		{ chatId: "oc_other", text: "旁群回答" }, { chatId: first.chatId, text: "当前回答" },
+	]);
+	await manager.shutdown();
+});
+
+test("停止后即使 prompt 正常返回也不投递旧答案，审批在 abort 前失效", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "stop-owner-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const sent: Array<{ chatId: string; text: string }> = [];
+	const events: string[] = [];
+	let release: ((value: string) => void) | undefined;
+	const manager = new ConversationManager({
+		config: config(), sessionDir: dir, sender: sender(sent) as never,
+		onApprovalInvalidate: ({ reason }) => events.push(reason),
+		sessionBackend: { async createSession() {
+			return {
+				sessionId: "stop", modelId: "m", prompt: async () => new Promise<string>((resolve) => { release = resolve; }),
+				subscribe: () => () => {}, async abort() { events.push("abort"); }, async dispose() {},
+			};
+		} },
+	});
+	const msg = message("stop-owner");
+	await manager.route(msg);
+	await waitUntil(() => Boolean(release));
+	assert.equal(await manager.stopConversation(msg), true);
+	assert.equal(manager.routeForSessionId("stop"), undefined);
+	assert.deepEqual(events.slice(0, 2), ["stopped", "abort"]);
+	release!("已停止的答案");
+	await waitUntil(() => manager.queueStats().active === 0);
+	assert.ok(!sent.some((s) => s.text.includes("已停止的答案")));
+	await manager.shutdown();
+});
+
+test("全局工具事件：同一会话跨轮次拒绝过期 runId 和已结束的工具 ID", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "run-tool-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ends: Array<(text: string) => void> = [];
+	const reasons: unknown[] = [];
+	const manager = new ConversationManager({
+		config: config(), sessionDir: dir, sender: sender([]) as never,
+		log: (_level, name, meta) => { if (name === "feishu.conv.stale_output") reasons.push((meta as { reason?: string })?.reason); },
+		sessionBackend: { async createSession() {
+			return {
+				sessionId: "same", modelId: "m", prompt: async () => new Promise<string>((resolve) => ends.push(resolve)),
+				subscribe: () => () => {}, async abort() {}, async dispose() {},
+			};
+		} },
+	});
+	await manager.route(message("first"));
+	await waitUntil(() => ends.length === 1);
+	const first = manager.routeForSessionId("same")!;
+	manager.onToolEvent("same", "read", "start", {}, "old-call");
+	ends[0]("完成");
+	await waitUntil(() => manager.queueStats().active === 0);
+	await manager.route(message("second"));
+	await waitUntil(() => ends.length === 2);
+	manager.onToolEvent("same", "read", "start", {}, "old-call");
+	manager.onToolEvent("same", "read", "start", {}, "another-call", first.runId);
+	manager.onToolEvent("same", "read", "start", {}, "new-call", manager.routeForSessionId("same")?.runId);
+	assert.deepEqual(reasons, ["retired_tool", "retired_tool"]);
+	ends[1]("完成");
+	await manager.shutdown();
+});
+
+test("强制重置时首条进度仍在发送，迟到的进度只撤回原消息", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "reset-sending-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const recalled: string[] = [];
+	let release: (() => void) | undefined;
+	const manager = new ConversationManager({
+		config: config(), sessionDir: dir,
+		sender: { async send() {
+			await new Promise<void>((resolve) => { release = resolve; });
+			return { success: true, messageId: "om_late" };
+		} } as never,
+		recallMessage: async (id) => { recalled.push(id); return true; },
+		sessionBackend: { async createSession() { throw new Error("旧轮次不应启动模型"); } },
+	});
+	const first = message("late-progress");
+	await manager.route(first);
+	await waitUntil(() => Boolean(release));
+	await manager.resetConversation(first, { force: true });
+	release!();
+	await waitUntil(() => recalled.length > 0);
+	assert.deepEqual(recalled, ["om_late"]);
+	await manager.shutdown();
+});

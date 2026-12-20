@@ -10,6 +10,7 @@ import type { ResolvedTurnResources } from "../inbound/resource-resolver.js";
 import { adaptAgentEvent } from "../outbound/agent-event-adapter.js";
 import type { LiveChannel } from "../outbound/live-channel.js";
 import { createRunMetrics, elapsedMs as metricsElapsedMs, recordUsage, stripMarkdown } from "../outbound/run-metrics.js";
+import { safeCutIndex } from "../outbound/markdown-chunks.js";
 import { StreamingCard } from "../outbound/streaming-card.js";
 import type { RateBudget } from "../runtime/rate-budget.js";
 import type { DeliveryTarget, PiImageContent } from "../types.js";
@@ -26,6 +27,7 @@ const MODEL_WAIT_CHECK_MS = 10_000;
 
 /** 执行器需要的管理器能力（全部由 ConversationManager 在构造时提供）。 */
 export interface RunHost {
+	ownsTurn?(sess: BridgeSession, item: QueuedMessage): boolean;
 	readonly shuttingDown: boolean;
 	readonly runIdleTimeoutMs: number;
 	readonly runMaxDurationMs: number;
@@ -63,6 +65,17 @@ export class RunExecutor {
 		sess.lastActivityAt = this.host.now();
 		sess.lastItem = item;
 		sess.run = new RunActivity(this.host.now());
+		const activity = sess.run;
+		let loggedStale = false;
+		const isCurrent = () => {
+			const reason = this.host.shuttingDown ? "shutdown" : sess.run !== activity ? "retired"
+				: this.host.ownsTurn?.(sess, item) === false ? "replaced" : sess.stopRequested ? "stopped" : undefined;
+			if (reason && !loggedStale) {
+				loggedStale = true;
+				this.deps.log?.("debug", "feishu.conv.stale_output", logMeta({ reason }));
+			}
+			return !reason;
+		};
 		sess.runIdleInfo = undefined;
 		const st = this.host.progress.state(sess.conversationKey);
 		// 进度消息的回复目标：轮换新消息（编辑配额用尽）时沿用，保持阅读顺序。
@@ -109,6 +122,10 @@ export class RunExecutor {
 					replyTo: item.replyTo,
 					threadId: sess.threadId ?? item.threadId,
 				});
+				if (!isCurrent()) {
+					if (sent.success && sent.messageId) await this.host.progress.recallStale(sent.messageId);
+					return;
+				}
 				if (sent.success && sent.messageId) {
 					st.messageId = sent.messageId;
 					st.startedAt = this.host.now();
@@ -116,12 +133,13 @@ export class RunExecutor {
 					st.liveTarget = true;
 				}
 			}
-			if (this.host.shuttingDown) throw new Error("bridge shutting down");
+			if (!isCurrent()) return;
 
 			activeAgent = await this.host.ensureAgentSession(sess);
 			// shutdown 可能发生在异步 session 初始化完成之后、prompt 开始之前。
 			if (this.host.shuttingDown || sess.agent !== activeAgent) throw new Error("bridge shutting down");
 
+			if (!isCurrent()) return;
 			// 流式/完成事件：从 subscribe 事件提取回复文本（pi SDK 的 prompt() 返回值
 			// 结构不可靠，pi-feishu-link 同样走事件通道：message_update.text_delta 累积、
 			// message_end.content 完整提取）。
@@ -141,6 +159,7 @@ export class RunExecutor {
 			let waitNotice: ModelWaitNotice | undefined;
 			let quietLogged = false;
 			const refreshWaitNotice = (): void => {
+				if (!isCurrent()) return;
 				const next = sess.run ? modelWaitNotice(sess.run, this.host.now(), this.host.runIdleTimeoutMs) : undefined;
 				if (next?.text === waitNotice?.text) return;
 				waitNotice = next;
@@ -155,7 +174,9 @@ export class RunExecutor {
 			const preparedInput = await this.host.prepareAgentInput(item, sess.conversationKey);
 			const injectedPrompt = preparedInput.text;
 			resolvedResources = preparedInput.resources;
+			if (!isCurrent()) return;
 			const sendReply = async (text: string, needsReview = false): Promise<void> => {
+				if (!isCurrent()) return;
 				if (sentFromEvent || !text.trim()) return;
 				try {
 					this.deps.log?.("debug", "feishu.conv.send_reply_start", logMeta({ chatId: sess.chatId, textLen: text.length }));
@@ -175,6 +196,7 @@ export class RunExecutor {
 					// 回复挂用户消息（hermes: reply_to = source.message_id）；
 					// 话题会话发送到话题（threadId 优先会话级，其次消息级）
 					const liveMessageId = await this.host.liveChannel?.claimFinalTarget(sess.conversationKey);
+					if (!isCurrent()) return;
 					const sendOpts = {
 						replyTo: item.replyTo,
 						threadId: sess.threadId ?? item.threadId,
@@ -213,6 +235,7 @@ export class RunExecutor {
 				}
 			};
 			unsubscribe = activeAgent.subscribe((ev) => {
+				if (!isCurrent()) return;
 				// 任何事件都算「有产出」：先记下在跑什么工具（决定空闲时限），再重置空闲计时器
 				sess.run?.record(ev, this.host.now());
 				this.host.touchRunActivity(sess);
@@ -330,8 +353,10 @@ export class RunExecutor {
 				if (!started) streamCard = undefined;
 			}
 
+			if (!isCurrent()) return;
 			// 周期刷新进度消息（增量更新：长时间处理时持续展示耗时与工具状态）
 			progressTimer = setInterval(() => {
+				if (!isCurrent()) return;
 				void this.host.progress.render(sess, st);
 			}, PROGRESS_HEARTBEAT_MS);
 			waitTimer = setInterval(refreshWaitNotice, MODEL_WAIT_CHECK_MS);
@@ -348,6 +373,7 @@ export class RunExecutor {
 				}
 			});
 			const result = await Promise.race([activeAgent.prompt(injectedPrompt, preparedInput.images), timeout]);
+			if (!isCurrent()) return;
 			if (agentError) {
 				// 模型侧错误（限流、上下文超限、提供方 5xx）不代表会话坏了 ——
 				// 不必 dispose 整个会话（下一条消息重建要重新发现全部扩展与技能）。
@@ -389,10 +415,46 @@ export class RunExecutor {
 			}));
 			let cardDelivered = false;
 			let needsReview = false;
+			if (streamCard && text && rawText && rawText.length > streamCard.maxCharsLimit &&
+				this.deps.config.streamingCard?.continuation && this.deps.durableOutbox) {
+				if (!isCurrent()) return;
+				const continuation = await streamCard.prepareHandoff();
+				if (!isCurrent()) return;
+				if (continuation) {
+					try {
+						const ids = this.deps.durableOutbox.enqueue(sess.chatId, text, {
+							replyTo: item.replyTo, threadId: sess.threadId ?? item.threadId,
+						}, { dedupeKey: `${item.messageId}:final`, laneKey: sess.conversationKey, kind: "final", continuation });
+						if (ids.length) {
+							streamCard.commitHandoff();
+							durableHandled = cardDelivered = true;
+						}
+					} catch (error) {
+						this.deps.log?.("warn", "feishu.conv.send_error", logMeta({
+							chatId: sess.chatId, stage: "continuation", error: error instanceof Error ? error.message : String(error),
+						}));
+					}
+					if (!cardDelivered) {
+						// 原子入队未成功，改用同一去重键登记全文。两次都失败时保留 pending。
+						await sendReply(text);
+						if (!isCurrent()) return;
+						if (!durableHandled) {
+							const warning = "⚠️ 完整回答未能保存到投递队列，以下仅为开头。请联系管理员检查队列容量和磁盘。\n\n";
+							const room = streamCard.maxCharsLimit - warning.length;
+							const cut = safeCutIndex(rawText, room);
+							await streamCard.abandon(warning + (cut <= room ? rawText.slice(0, cut) : ""));
+							return;
+						}
+						await streamCard.abandon("长回答已转为普通消息投递。");
+					}
+					streamCard = undefined;
+				}
+			}
 			if (streamCard && text) {
 				// 卡片承载最终答案：成功则不再重复发文本（失败则落回下面的 durable 文本通道）。
 				// 正文与页脚分开传：页脚是元信息，写进独立元素（见 StreamingCard.finish）。
 				cardDelivered = await streamCard.finish(rawText || text, footerBlock ? { metrics: footerBlock } : undefined);
+				if (!isCurrent()) return;
 				if (cardDelivered && streamCard.sentMessageId) {
 					this.deps.onCardDelivered?.(streamCard.sentMessageId, sess.conversationKey, rawText || text);
 				}
@@ -414,6 +476,7 @@ export class RunExecutor {
 			}
 			if (text && !cardDelivered && !sentFromEvent) await sendReply(text, needsReview);
 			else if (!text) durableHandled = true;
+			if (!isCurrent()) return;
 			runSucceeded = true;
 			this.autoName(activeAgent, item);
 		} catch (err) {
@@ -447,6 +510,7 @@ export class RunExecutor {
 					const card = streamCard;
 					streamCard = undefined;
 					if (card && await card.abandon(text)) return true;
+					if (!isCurrent()) return false;
 					return this.host.notify(sess.chatId, text, {
 						replyTo: item.replyTo,
 						threadId: sess.threadId ?? item.threadId,
@@ -520,7 +584,7 @@ export class RunExecutor {
 			// 成功 → 完成表情；失败 → 失败表情。用户主动 /stop 与关闭重启两样都不加。
 			if (runSucceeded && !stopped) await this.markDone([item, ...completedSteers]);
 			else if (!runSucceeded && !stopped && !this.host.shuttingDown) await this.markFailed(item);
-			if (durableHandled) {
+			if (durableHandled || stopped) {
 				this.host.clearPending(item);
 				for (const steeredItem of completedSteers) this.host.clearPending(steeredItem);
 			}

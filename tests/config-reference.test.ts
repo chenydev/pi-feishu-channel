@@ -51,3 +51,13 @@ test("配置参考：列出的环境变量确实被读取", () => {
 	});
 	assert.deepEqual(unread, []);
 });
+
+test("配置参考：定时任务、表情和展示参数保留在高级配置中", () => {
+	const doc = renderConfigReference();
+	const common = doc.replace(/<details>[\s\S]*?<\/details>/g, "");
+	assert.ok(common.includes("`cron.enabled`"));
+	for (const field of ["cron.maxJobs", "cron.catchUp", "reaction.processingEmoji", "streamingCard.printStep", "progress.maxLines"]) {
+		assert.ok(doc.includes(field));
+		assert.ok(!common.includes(field));
+	}
+});

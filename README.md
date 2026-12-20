@@ -41,7 +41,7 @@
 
 ### 命令
 
-发 `/help` 得到分组帮助卡（无参命令可一键点击），`/help <命令>`（如 `/help workspace`）看单个命令的详细用法；输错命令会提示最接近的那个。
+发 `/help` 得到日常命令和折叠的运维帮助（无参命令可一键点击），`/help <命令>`（如 `/help workspace`）看单个命令的详细用法；输错命令会提示最接近的那个。
 
 | 命令 | 作用 |
 |---|---|
@@ -59,7 +59,7 @@
 | `/model` `/models` `/thinking` | 切换模型（模糊匹配、最近使用、`-g` 设全局）与思考强度 |
 | `/workspace [别名]` | 查看 / 切换当前会话的工作区（只能切到登记过的别名；切换仅管理员） |
 | `/workspace add <别名> <绝对路径>` `/workspace rm <别名>` `/workspace default <别名>\|reset` | 运行中增删工作区、设置新会话的默认工作区，立即写入配置，不用重启（管理员） |
-| `/cron add "<表达式>" <任务>` `list` `rm` `pause` `resume` | 定时任务（管理员，需 `cron.enabled`） |
+| `/cron add "<表达式>" <任务>` `list` `rm` `pause` `resume` | 启用 `cron.enabled` 后发 `/cron` 查看当前聊天或话题的任务。管理员或应用归属人可管理，详见 `/help cron` |
 | `!<命令>` | 管理员直接执行 shell 命令（需 `directBash.enabled`） |
 | `/feishu status` `/feishu doctor` `/feishu export` | 状态、可解释诊断、脱敏诊断包导出 |
 | `/feishu approvals [off\|builtin\|pi-permission-system\|reset] [-g]` | 查看审批策略；管理员可切换审批模式（只改本会话，`-g` 写入配置） |
@@ -139,6 +139,9 @@ chmod 600 ~/.pi/agent/feishu-channel/config.json
 
 ### 4) 启动
 
+可在 pi 终端执行 `/feishu:doctor` 检查配置，即使桥尚未连接。飞书内用 `/feishu doctor` 查看异常，管理员可查看修复提示。权限探测只读应用信息，不会自动申请权限。
+
+
 ```bash
 FEISHU_CHANNEL_ENABLED=1 pi --mode rpc --provider <provider> --model <model>
 ```
@@ -198,6 +201,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 | 会议邀请：在邀请人私聊里开一轮任务 | `meetingInvite.enabled` |
 | 开通申请：未放行的群里 @、群名单外的人 @、未放行的人私聊时，把申请卡发给能审批的人；审批人可放行此群、加入本群名单、全局放行此人（所有群）或放行私聊 | `onboarding.accessRequest` |
 | 云文档读取工具 `feishu_doc_read` | `docTools.enabled` |
+| 长回答续卡 | 同时开启 `streamingCard.enabled` 和 `streamingCard.continuation`。超过 8000 个 UTF-16 码元时按页投递，默认关闭续卡 |
 | 流式卡片展示处理过程 | `streamingCard.enabled` |
 | 群里回复机器人的消息时不用再 @ | `groupAlsoOnReply` |
 | 按人限流：同一个人每分钟超过上限的消息直接丢弃（桥命令不受限） | `rateLimit.perUserPerMinute` |
