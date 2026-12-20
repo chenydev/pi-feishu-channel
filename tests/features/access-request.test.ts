@@ -9,7 +9,7 @@ import { ADMIN, GROUP, T, USER, enabledIn, hasLogPrefix, withHarness } from "./h
 const BLOCKED = "oc_blocked";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("群开通申请·关：普通成员 @ 不发申请卡；有审批权的人 @ 时私聊他放行卡（旧行为）", T, async () => {
+test("群开通申请·关：普通成员 @ 不发申请卡；有审批权的人 @ 时在群里回他放行卡（旧行为）", T, async () => {
 	await withHarness({ onboarding: { accessApprovers: "all" } }, async (h) => {
 		await h.message({ chatId: BLOCKED, chatType: "group", sender: USER, text: "你好" });
 		await sleep(100);
@@ -17,7 +17,8 @@ test("群开通申请·关：普通成员 @ 不发申请卡；有审批权的人
 		assert.ok(!hasLogPrefix(h, "feishu.access_request"));
 
 		await h.message({ chatId: BLOCKED, chatType: "group", sender: ADMIN, text: "你好" });
-		await h.waitForMessage(undefined, /"op":"chat.allow"/);
+		await h.waitForMessage(BLOCKED, /"op":"chat.allow"/);
+		assert.equal(h.sent(ADMIN).length, 0, "审批人就在群里，不再私聊");
 		assert.ok(h.hasLog("feishu.onboarding.allow_prompt"));
 		assert.equal(h.buttonValues((v) => v.op === "chat.deny").length, 0, "旧行为的放行卡没有「暂不放行」");
 		assert.ok(!enabledIn(h).status.includes("accessRequest"));

@@ -56,14 +56,18 @@ export function describeByRole(cfg: RoleSource, ids: string[], render: (id: stri
 }
 
 /**
- * 群开通审批权限（`onboarding.accessApprovers`，默认 owner）：
+ * 群开通审批权限（`onboarding.accessApprovers`，默认 owner_admins）：
  * - owner：仅应用归属人；
  * - owner_admins：归属人 + 应用管理员；
  * - all：再加 config.admins。
+ *
+ * 默认 owner_admins：应用管理员常在业务群里，审批卡才能发在群里；只有归属人能批时几乎每次都得私聊归属人。
+ * 不认识的值按最严的 owner 处理。
  */
 export type AccessApproverPolicy = "owner" | "owner_admins" | "all";
 
 export function accessApproverPolicy(value: unknown): AccessApproverPolicy {
+	if (value === undefined) return "owner_admins";
 	return value === "all" || value === "owner_admins" ? value : "owner";
 }
 

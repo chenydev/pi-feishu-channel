@@ -162,6 +162,7 @@ peer：`@earendil-works/pi-coding-agent`（`pi install` 的 `npm install` 会一
 | `im:message.reaction:write` | 处理中表情 |
 | [获取会话历史消息](https://open.feishu.cn/document/server-docs/im-v1/message/list) | 可选补收。机器人需在目标群内，并具备相应的群消息读取权限 |
 | `im:chat:readonly` | 群信息 |
+| `im:chat.members:read` | **可选**：判断审批人在不在群里，在就在群里弹放行卡（缺失时改为私聊归属人，日志 `feishu.transport.chat_members_failed`） |
 | `cardkit:card:write` | **可选**：CardKit 流式卡片（未授权时自动降级为文本） |
 | `application:application:readonly` | **可选**：启动时查询应用归属人和应用管理员，自动当作管理员（查不到时只有 `admins` 生效，日志 `feishu.config.app_owner_hydrate_failed` / `app_collaborators_hydrate_failed`） |
 

@@ -1,16 +1,16 @@
 /**
  * 平台事件的核心处理（不依赖任何可选能力）：
  * - 撤回：还在合批窗口就移除，排队中就出队，执行中只停本轮；
- * - 机器人入群：已放行的群发欢迎卡；未放行的群私聊审批人一张「放行此群」卡；
+ * - 机器人入群：已放行的群发欢迎卡；未放行的群找审批人放行（审批人在群里就在群里弹卡，否则私聊归属人）；
  * - 退群、私聊首次进入（欢迎语）、对回复的 👍/👎 反馈；
- * - 未放行的群里有审批权的人 @ 机器人：私聊他放行卡（开了群开通申请时交给该能力）；
+ * - 未放行的群里有审批权的人 @ 机器人：在群里回他一张放行卡（开了群开通申请时交给该能力）；
  * - 「放行此群」按钮。
  *
  * 核心处理完之后，事件再交给各可选能力（云文档评论、会议邀请等）。
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { atList, buildAccessNoticeCard, buildAllowChatCard, buildResultCard, buildWelcomeCard } from "../commands/cards.js";
+import { atList, buildAccessNoticeCard, buildAllowChatCard, buildChatAllowPromptCard, buildResultCard, buildWelcomeCard } from "../commands/cards.js";
 import { resolvePaths, saveConfigFields } from "../config.js";
 import type { FeatureHost } from "../features/feature.js";
 import { effectiveAdmins, policyForChat } from "../inbound/admit.js";
@@ -18,7 +18,7 @@ import type { LifecycleEvent } from "../inbound/transport.js";
 import { accessApproverHint, accessApprovers, canApproveAccess } from "../runtime/admin-roles.js";
 import type { BridgeRuntime } from "../runtime/bridge-runtime.js";
 import type { BridgeLogger } from "../runtime/logger.js";
-import type { AccessRequestKind } from "../runtime/access-request.js";
+import { planAccessRequest, type AccessRequestKind } from "../runtime/access-request.js";
 import type { Onboarding } from "../runtime/onboarding.js";
 import type { FeishuInboundMessage } from "../types.js";
 import type { CardOps } from "./card-router.js";
@@ -69,7 +69,7 @@ export class PlatformEvents {
 	/**
 	 * 准入拒绝后看要不要申请开通：
 	 * - 未放行的群里 @、群名单外的人 @、未放行的人私聊 → 开了开通申请时由该能力处理（给审批人发申请卡）；
-	 * - 没开时只保留旧行为：群未放行、有审批权的人 @ 了机器人 → 私聊他一张"放行此群"卡。其余只记日志。
+	 * - 没开时只保留旧行为：群未放行、有审批权的人 @ 了机器人 → 在群里回他一张"放行此群"卡。其余只记日志。
 	 */
 	async onAdmissionDrop(msg: FeishuInboundMessage, reason: string, mentioned: boolean): Promise<void> {
 		const kind = admissionRequestKind(this.rt.config.allowChats, msg, reason, mentioned);
@@ -77,15 +77,60 @@ export class PlatformEvents {
 		if (await this.features.onAdmissionDrop(msg, kind)) return;
 		if (kind !== "chat") return;
 		if (this.rt.config.onboarding?.notifyAdmins === false) return;
-		// 旧行为（未开开通申请）：有审批权的人 @ 了机器人 → 私聊他放行卡（没审批权就不发一张点不动的卡）
+		// 旧行为（未开开通申请）：有审批权的人 @ 了机器人 → 在群里回他一张放行卡（没审批权就不发一张点不动的卡）
 		if (!canApproveAccess(this.rt.config, msg.senderId, this.onboarding.approverPolicy())) return;
 		const last = this.allowPromptSentAt.get(msg.chatId);
 		if (last && Date.now() - last < 3_600_000) return;
-		this.allowPromptSentAt.set(msg.chatId, Date.now());
-		const chatName = await this.rt.transport?.getChatName(msg.chatId);
-		const operatorName = await this.rt.transport?.resolveUserName(msg.senderId).catch(() => undefined);
-		await this.onboarding.dmAdmins([msg.senderId], buildAllowChatCard({ chatId: msg.chatId, chatName, reason: "管理员在群里 @ 了机器人", operatorName }), "allow_chat");
-		this.log.info("feishu.onboarding.allow_prompt", { chatId: msg.chatId, operator: msg.senderId });
+		await this.promptChatAllow({ chatId: msg.chatId, operatorId: msg.senderId, trigger: "mention", replyTo: msg.messageId, threadId: msg.threadId });
+	}
+
+	/**
+	 * 未放行的群：找人放行。审批人在群里就在群里弹卡，都不在才私聊：
+	 * 1. 触发的人（拉机器人进群 / @ 机器人的人）自己能审批 → 群里 @ 他；
+	 * 2. 群里有其他能审批的人 → 群里 @ 他们；
+	 * 3. 都不在群里 → 私聊应用归属人（没有就私聊应用管理员、再没有私聊管理员），群里告诉大家发给了谁。
+	 * 群里发卡失败时退回私聊。
+	 */
+	private async promptChatAllow(input: { chatId: string; operatorId?: string; trigger: "bot_added" | "mention"; chatName?: string; replyTo?: string; threadId?: string }): Promise<void> {
+		const { chatId, operatorId, trigger } = input;
+		const cfg = this.rt.config;
+		const policy = this.onboarding.approverPolicy();
+		const approvers = accessApprovers(cfg, effectiveAdmins(cfg), policy);
+		this.allowPromptSentAt.set(chatId, Date.now());
+		if (approvers.length === 0) {
+			this.log.warn("feishu.onboarding.no_approver", { chatId, policy });
+			return;
+		}
+		const hint = accessApproverHint(policy);
+		const replyOpts = input.replyTo ? { replyTo: input.replyTo, ...(input.threadId ? { threadId: input.threadId } : {}) } : {};
+		const self = Boolean(operatorId && approvers.includes(operatorId));
+		const members = self ? undefined : await this.rt.transport?.listChatMemberIds(chatId).catch(() => undefined);
+		const plan = planAccessRequest({
+			admins: approvers,
+			ownerId: cfg.appOwnerId && approvers.includes(cfg.appOwnerId) ? cfg.appOwnerId : undefined,
+			appAdminIds: cfg.appAdminIds?.filter((id) => approvers.includes(id)),
+			groupMembers: members, requesterId: operatorId ?? "",
+		});
+		const inGroup = self ? [operatorId as string] : plan.mode === "group" ? plan.approvers.slice(0, 3) : [];
+		if (inGroup.length > 0) {
+			const card = buildChatAllowPromptCard({ chatId, operatorId, self, approverLabel: this.onboarding.atByRole(inGroup), approverHint: hint, trigger });
+			if (await this.onboarding.sendChatCard(chatId, card, replyOpts, "allow_prompt")) {
+				this.log.info("feishu.onboarding.allow_prompt", { chatId, operator: operatorId ?? null, trigger, mode: "group", approvers: inGroup.length });
+				return;
+			}
+		}
+		// 私聊：审批人都不在群里，或群里发卡失败
+		const recipients = inGroup.length > 0 ? inGroup : plan.approvers;
+		const chatName = input.chatName ?? await this.rt.transport?.getChatName(chatId);
+		const operatorName = operatorId ? await this.rt.transport?.resolveUserName(operatorId).catch(() => undefined) : undefined;
+		const reason = trigger === "bot_added" ? "机器人被拉进了群" : "管理员在群里 @ 了机器人";
+		const sent = await this.onboarding.dmAdmins(recipients, buildAllowChatCard({ chatId, chatName, reason, operatorName }), trigger === "bot_added" ? "bot_added" : "allow_chat");
+		this.log.info("feishu.onboarding.allow_prompt", { chatId, operator: operatorId ?? null, trigger, mode: "dm", approvers: recipients.length, delivered: sent });
+		// 审批人不在群里：告诉群里的人在等谁（触发人自己能批时他会收到私聊，不用再说）
+		if (sent > 0 && !self) {
+			const toOperator = operatorId ? `${atList([operatorId])} ` : "";
+			void this.onboarding.sendChatCard(chatId, buildAccessNoticeCard(`${toOperator}本群还没有开通，已把开通申请私聊发给 ${await this.onboarding.approverNames(recipients)}，通过后我会在这里通知。`, "blue", "机器人开通申请"), replyOpts, "allow_prompt_notice");
+		}
 	}
 
 	/** 撤回、入群/退群、私聊进入、表情。 */
@@ -118,13 +163,8 @@ export class PlatformEvents {
 					return;
 				}
 				if (this.rt.config.onboarding?.notifyAdmins === false) return;
-				// 群未放行：拉机器人进群的人有审批权就只私聊他，否则通知按 accessApprovers 能审批的人
-				const approvers = accessApprovers(this.rt.config, effectiveAdmins(this.rt.config), this.onboarding.approverPolicy());
-				const recipients = event.operatorOpenId && approvers.includes(event.operatorOpenId) ? [event.operatorOpenId] : approvers;
-				if (recipients.length === 0) this.log.warn("feishu.onboarding.no_approver", { chatId: event.chatId, policy: this.onboarding.approverPolicy() });
-				const operatorName = event.operatorOpenId ? await this.rt.transport?.resolveUserName(event.operatorOpenId).catch(() => undefined) : undefined;
-				this.allowPromptSentAt.set(event.chatId, Date.now());
-				await this.onboarding.dmAdmins(recipients, buildAllowChatCard({ chatId: event.chatId, chatName: event.chatName, reason: "机器人被拉进了群", operatorName }), "bot_added");
+				// 群未放行：审批人在群里（含拉群的人自己）就在群里弹放行卡，否则私聊归属人
+				await this.promptChatAllow({ chatId: event.chatId, operatorId: event.operatorOpenId, trigger: "bot_added", chatName: event.chatName });
 				return;
 			}
 			case "bot_removed":

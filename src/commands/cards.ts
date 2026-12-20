@@ -189,6 +189,48 @@ export function buildAllowChatCard(input: { chatId: string; chatName?: string; r
 	};
 }
 
+/**
+ * 未放行的群里直接弹的「放行此群」卡（审批人就在群里时用，不再私聊）：
+ * - `self`：拉机器人进群 / @ 机器人的人自己就能审批 → @ 他点一下；
+ * - 否则：@ 群里能审批的人，说明是谁拉进来的。
+ * 只有「放行此群」一个按钮（「暂不放行」属于可选能力「开通申请」）。
+ */
+export function buildChatAllowPromptCard(input: {
+	chatId: string;
+	/** 触发的人：拉机器人进群的人，或在群里 @ 机器人的人。 */
+	operatorId?: string;
+	/** 触发的人本身有审批权。 */
+	self: boolean;
+	/** 审批人描述（"应用管理员 <at>"）；self 时不用。 */
+	approverLabel?: string;
+	/** 谁能点（"应用归属人或应用管理员"）。 */
+	approverHint: string;
+	/** bot_added = 刚被拉进群；mention = 在群里 @ 了机器人。 */
+	trigger: "bot_added" | "mention";
+}): unknown {
+	const op = input.operatorId ? at(input.operatorId) : "有人";
+	const lead = input.trigger === "bot_added" ? `${op} 把我拉进了本群` : `${op} @ 了我`;
+	const content = input.self
+		? [`${lead}，本群还没有开通。点「放行此群」即可开通。`]
+		: [`${lead}，本群还没有开通，开通后群里 @ 我即可使用。`, `请 ${input.approverLabel ?? "管理员"} 审批（${input.approverHint}可操作）。`];
+	return {
+		schema: "2.0",
+		config: { wide_screen_mode: true },
+		header: { title: { tag: "plain_text", content: "本群尚未开通" }, template: "orange" },
+		body: {
+			elements: [
+				{ tag: "markdown", content: content.join("\n") },
+				{
+					tag: "button", type: "primary", size: "medium",
+					text: { tag: "plain_text", content: "放行此群" },
+					// self 时不带 requester：放行回告里不必再 @ 一遍放行人自己
+					value: { op: "chat.allow", chatId: input.chatId, ...(!input.self && input.operatorId ? { requester: input.operatorId } : {}) },
+				},
+			],
+		},
+	};
+}
+
 function at(openId: string): string {
 	return `<at id=${openId}></at>`;
 }

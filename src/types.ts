@@ -244,8 +244,8 @@ export interface BridgeConfig {
 		/** 每小时最多发出几次开通申请（所有群和私聊合计，默认 10）。 */
 		accessRequestMaxPerHour?: number;
 		/**
-		 * 谁能审批群开通（点"放行此群 / 暂不放行"，也决定申请发给谁）。默认 `owner`：仅应用归属人。
-		 * `owner_admins` = 归属人 + 应用管理员；`all` = 再加 config.admins。
+		 * 谁能审批群开通（点"放行此群 / 暂不放行"，也决定申请发给谁）。默认 `owner_admins` = 归属人 + 应用管理员；
+		 * `owner` = 仅应用归属人；`all` = 再加 config.admins。
 		 */
 		accessApprovers?: "owner" | "owner_admins" | "all";
 	};

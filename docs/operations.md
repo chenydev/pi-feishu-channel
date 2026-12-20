@@ -195,6 +195,18 @@ env:
 | `bot_not_mentioned` | 群策略要求 @，但消息没有 @ 本机器人 | 在消息里 @，或修改群策略；想让「回复机器人的消息」免 @，开 `groupAlsoOnReply` |
 | `rate_limited` | 准入已放行，但这个人一分钟内的消息超过 `rateLimit.perUserPerMinute`（默认 0 = 不限）。直接丢弃、不回话；桥命令（`/stop`、`/new`、`/feishu …`）不计数也不拦 | `rateLimit.perUserPerMinute`；`/feishu dropstats` 看累计 |
 
+### 未放行的群找人放行
+
+审批人由 `onboarding.accessApprovers` 决定：默认 `owner_admins`（应用归属人 + 应用管理员），`owner` 只有归属人，`all` 再加上 `admins`。
+机器人被拉进未放行的群（`notifyAdmins` 默认开），或审批人在未放行的群里 @ 机器人（没开开通申请时），按下面的顺序找人放行：
+
+1. 触发的人（拉群的人 / @ 机器人的人）自己能审批 → 群里弹「放行此群」卡 @ 他；
+2. 群里有其他能审批的人 → 群里弹卡 @ 他们（最多 3 人）。普通成员点了只提示无权限；
+3. 群里一个审批人都没有，或群里发卡失败 → 私聊应用归属人（没有就私聊应用管理员，再没有私聊 `admins`），群里告诉大家已发给谁。
+
+记 `feishu.onboarding.allow_prompt`（`mode`：`group` / `dm`；`trigger`：`bot_added` / `mention`）；没有任何审批人记 `feishu.onboarding.no_approver`，什么都不发。
+判断「群里有没有审批人」要读群成员（`im:chat.members:read`）；读不到时记 `feishu.transport.chat_members_failed`，按群里没有处理，走私聊。
+
 开了开通申请（`onboarding.accessRequest`）时，下面三种拒绝会给审批人发申请卡，审批结果直接写回 `config.json`：
 
 | 情况 | 卡片上的选项 | 写入 |

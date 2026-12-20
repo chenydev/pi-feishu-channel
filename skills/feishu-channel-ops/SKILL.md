@@ -59,6 +59,8 @@ open_id 是**按应用生成**的：换了飞书应用，`admins`、`allowUsers`
 `approval.mode`（工具审批）、`streamingCard`、`cron`、`alerts`、`directBash`、`longReply`、`docComments`、`docTools`、`cardTool`、`meetingInvite`、`stt`、`onboarding.accessRequest`、`groupAlsoOnReply`（回复机器人免 @）、`usage.provider: "deepseek"`（查余额、页脚折算人民币）、
 `rateLimit.perUserPerMinute`（按人限流，桥命令不受限）、`metrics.enabled`（`/healthz` + `/metrics`，无鉴权，默认只绑 127.0.0.1，容器里要外部探针才设 `metrics.host: "0.0.0.0"`）都需要显式开启。
 
+未放行的群找人放行（核心行为，`notifyAdmins` 默认开）：机器人被拉进群时，审批人（`onboarding.accessApprovers`，默认 `owner_admins` = 归属人 + 应用管理员；只配了 `admins` 要改成 `all`）在群里就在群里弹「放行此群」卡 @ 他们，都不在才私聊归属人并在群里告知。日志 `feishu.onboarding.allow_prompt`（`mode`）/ `no_approver`。详见 [operations.md](../../docs/operations.md) §3。
+
 开通申请（`onboarding.accessRequest`）：未放行的群里 @、群名单外的人 @、未放行的人私聊，都给审批人（`onboarding.accessApprovers`）发申请卡；
 审批人可选放行此群 / 加入本群名单 / 全局放行此人（写 `allowUsersAllGroups`，只放开群）/ 放行私聊，结果直接写回 `config.json`。
 同一项申请 1 小时内只发一次，「暂不放行」后 24 小时不再发，合计每小时最多 `accessRequestMaxPerHour` 次（默认 10）。详见 [operations.md](../../docs/operations.md) §3。

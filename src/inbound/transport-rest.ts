@@ -233,7 +233,7 @@ export async function fetchChatMemberIds(host: TransportRestHost, chatId: string
 				params: { member_id_type: "open_id", page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) },
 			}) as { code?: number; msg?: string; data?: { items?: Array<{ member_id?: string }>; has_more?: boolean; page_token?: string } };
 			if (response?.code !== undefined && response.code !== 0) {
-				host.log?.("warn", "feishu.transport.chat_members_failed", { chatId, code: response.code, msg: response.msg, hint: "需要应用具备「获取群成员」权限（im:chat.members:read）；缺失时开通申请改为私聊归属人" });
+				host.log?.("warn", "feishu.transport.chat_members_failed", { chatId, code: response.code, msg: response.msg, hint: "需要应用具备「获取群成员」权限（im:chat.members:read）；缺失时找审批人改为私聊归属人" });
 				return undefined;
 			}
 			for (const item of response?.data?.items ?? []) if (item.member_id) ids.add(item.member_id);

@@ -155,7 +155,7 @@ export const fileConfigSchema = z.object({
 		accessRequest: m(bool, "开通申请：未放行的群里有人 @ 机器人、群名单外的人 @ 机器人、未放行的人私聊机器人时，把申请发给能审批的人（在群里弹审批卡，或私聊应用归属人），审批后通知申请人（可选能力，默认关闭）", { default: "false" }),
 		accessRequestCooldownMs: m(nonNegative, "同一项申请（同一个群 / 同一个人）两次发出的最短间隔（毫秒）", { default: "3600000" }),
 		accessRequestMaxPerHour: m(nonNegative, "每小时最多发出几次开通申请（所有群和私聊合计；0 = 不限）", { default: "10" }),
-		accessApprovers: m(choice(["owner", "owner_admins", "all"], "开通审批人范围"), "谁能审批开通申请：`owner` 只有应用归属人；`owner_admins` 加上应用管理员；`all` 再加上 `admins`", { default: "\"owner\"" }),
+		accessApprovers: m(choice(["owner", "owner_admins", "all"], "开通审批人范围"), "谁能审批开通申请：`owner` 只有应用归属人；`owner_admins` 加上应用管理员；`all` 再加上 `admins`", { default: "\"owner_admins\"" }),
 	}).partial(), "入群与开通"),
 	feedback: m(z.object({
 		enabled: m(bool, "统计用户对回复点的 👍 / 👎（只记计数）", { default: "true" }),

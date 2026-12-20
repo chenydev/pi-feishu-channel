@@ -130,6 +130,8 @@ export interface HarnessOptions {
 	mode?: ExtensionRuntimeContext["mode"];
 	/** 是否设 `FEISHU_CHANNEL_ENABLED=1`（默认设）。不自动启动的组合不等 `bridge started`。 */
 	enabled?: boolean;
+	/** 群成员接口返回的 open_id（不设 = 空列表）。 */
+	chatMembers?: string[];
 }
 
 /** 启动一个完整的扩展实例。`config` 写入 `<home>/feishu-channel/config.json`。 */
@@ -149,7 +151,7 @@ export async function startHarness(config: Record<string, unknown>, options: Har
 	const request = async (opts: { url: string; method: string; params?: unknown; data?: unknown }) => {
 		if (opts.url === "/open-apis/bot/v3/info") return { code: 0, bot: { open_id: BOT_OPEN_ID, app_name: "Bot", bot_name: "Bot" } };
 		if (/^\/open-apis\/im\/v1\/chats\/[^/]+$/.test(opts.url)) return { code: 0, data: { name: "测试群" } };
-		if (/^\/open-apis\/im\/v1\/chats\/[^/]+\/members$/.test(opts.url)) return { code: 0, data: { items: [], has_more: false } };
+		if (/^\/open-apis\/im\/v1\/chats\/[^/]+\/members$/.test(opts.url)) return { code: 0, data: { items: (options.chatMembers ?? []).map((id) => ({ member_id: id })), has_more: false } };
 		if (/^\/open-apis\/contact\/v3\/users\//.test(opts.url)) return { code: 0, data: { user: { name: "某人" } } };
 		if (/\/reactions/.test(opts.url)) return { code: 0, data: { reaction_id: "r1" } };
 		return fake.rawRequest(opts);
