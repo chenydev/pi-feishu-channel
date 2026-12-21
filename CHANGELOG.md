@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- npm 包改为白名单打包，只含 `src/`、`skills/`、`docs/`、`config.example.json` 和 `CHANGELOG.md`（README、LICENSE 自动包含），不再带上测试和本地配置文件。
 - 新增 `/feishu admins [refresh]`（终端 `/feishu:admins`）：查看管理员名单，后台改了应用归属人或应用管理员后重新查询，不用重启；查询失败时保留原来的名单。可选 `appAdmins.refreshMinutes` 默认关闭，开启后按间隔（最小 10 分钟）定时刷新，有变化记 `feishu.config.app_admins_refreshed`（`trigger: "timer"`）。
 - 升级注意：`onboarding.accessApprovers` 默认从 `owner` 改为 `owner_admins`，应用管理员也能审批群开通。只靠 `admins` 审批的部署需改为 `all`，想只让归属人审批的显式写 `owner`。
 - 机器人被拉进未放行的群、审批人在未放行的群里 @ 机器人时，审批人在群里就在群里弹放行卡 @ 他们，不再默认私聊归属人；都不在群里才私聊，并在群里告知已发给谁。
