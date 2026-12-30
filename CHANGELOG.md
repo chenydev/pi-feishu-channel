@@ -4,6 +4,10 @@
 
 ## 未发布
 
+- 飞书会话加载 pi 自带的 codemode、tool_search 和 MCP（需 pi 1.2 以上），与 pi 命令行一致，读取 agent 目录下的 `mcp.json`。没有配置 MCP 服务时不连接任何服务。在 `settings.json` 的 `extensions` 里写 `-builtin:mcp` 可关闭，已用第三方 MCP 扩展的部署不受影响。按群限制工具（`groupRules.<id>.tools`）目前管不到 MCP 工具，需要限制时用工具审批。
+- 会话创建后触发扩展的 `session_start`，关闭前触发 `session_shutdown`（最多等 5 秒），MCP 子进程随会话退出。
+- 修复 pi 1.8 以上版本 `/fork` 产生的会话文件不在飞书会话目录的问题。
+- 新增 GitLab CI：合并请求和 `main` 上跑检查，打 `vX.Y.Z` tag 时把 npm 包发布到项目的包仓库。
 - npm 包改为白名单打包，只含 `src/`、`skills/`、`docs/`、`config.example.json` 和 `CHANGELOG.md`（README、LICENSE 自动包含），不再带上测试和本地配置文件。
 - 新增 `/feishu admins [refresh]`（终端 `/feishu:admins`）：查看管理员名单，后台改了应用归属人或应用管理员后重新查询，不用重启；查询失败时保留原来的名单。可选 `appAdmins.refreshMinutes` 默认关闭，开启后按间隔（最小 10 分钟）定时刷新，有变化记 `feishu.config.app_admins_refreshed`（`trigger: "timer"`）。
 - 升级注意：`onboarding.accessApprovers` 默认从 `owner` 改为 `owner_admins`，应用管理员也能审批群开通。只靠 `admins` 审批的部署需改为 `all`，想只让归属人审批的显式写 `owner`。

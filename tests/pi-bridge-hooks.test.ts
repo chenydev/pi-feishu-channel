@@ -16,7 +16,7 @@ import {
 	type BridgeRoute,
 } from "../src/session/pi-bridge-hooks.js";
 import type { ExtensionAPI } from "../src/pi-types.js";
-import { PiSessionBackend } from "../src/session/pi-session-backend.js";
+import { builtinExtensions, PiSessionBackend, shutdownSession } from "../src/session/pi-session-backend.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -334,4 +334,26 @@ test("子会话钩子：等待审批期间执行轮次已变化，迟到的批�
 	const handler = handlers.get("tool_call")![0];
 	const result = await handler({ toolCallId: "tc-late", toolName: "bash", input: {} }, RUNTIME);
 	assert.deepEqual(result, { block: true, reason: "原请求已结束，工具授权已失效" });
+});
+
+test("子会话内置扩展：装配 codemode / tool-search / mcp，可被 settings 关闭或第三方替换；老 SDK 跳过", () => {
+	const sdk = { createCodemodeExtension: () => "c", createToolSearchExtension: () => "t", createMcpExtension: () => "m" };
+	assert.deepEqual(builtinExtensions(sdk).map((e) => [e.name, e.factory, e.builtin, e.replaceable]), [
+		["codemode", "c", true, true], ["tool-search", "t", true, true], ["mcp", "m", true, true],
+	]);
+	assert.deepEqual(builtinExtensions({ createMcpExtension: () => "m" }), []);
+});
+
+test("子会话关闭：先发 session_shutdown 再 dispose，扩展卡住时限时放行", async () => {
+	const calls: string[] = [];
+	const session = (emit: () => Promise<unknown>) => ({
+		abort: async () => { calls.push("abort"); },
+		dispose: () => { calls.push("dispose"); },
+		extensionRunner: { emit: async (event: { type: string }) => { calls.push(event.type); return emit(); } },
+	});
+	await shutdownSession(session(async () => undefined));
+	assert.deepEqual(calls, ["abort", "session_shutdown", "dispose"]);
+	calls.length = 0;
+	await shutdownSession(session(() => new Promise(() => {})), 10);
+	assert.equal(calls.at(-1), "dispose");
 });

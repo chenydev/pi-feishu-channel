@@ -1,0 +1,24 @@
+# GitHub 上的 CI 见 .github/workflows/ci.yml；这里负责在 GitLab 上检查，并在打 vX.Y.Z tag 时发布到本项目的 npm 包仓库
+image: node:24-bookworm-slim
+
+stages: [check, publish]
+
+check:
+  stage: check
+  script:
+    - npm ci --no-audit --no-fund
+    - npm run check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+publish:
+  stage: publish
+  script:
+    - test "v$(node -p 'require("./package.json").version')" = "$CI_COMMIT_TAG"
+    - registry="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/npm/"
+    - npm config set "${registry#https:}:_authToken" "$CI_JOB_TOKEN" --location=user
+    - npm publish --registry="$registry"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/

@@ -2,23 +2,27 @@
  * pi 会话后端：每个 chat 一个 createAgentSession（会话隔离）。
  * 只使用 pi SDK 官方导出的 API。
  */
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { PiImageContent, PiSessionStats, ReloadSummary, SessionBackend } from "../types.js";
 import { GATEWAY_EXTENSION_MARKERS, stripGatewayExtensions, type ExtensionDiscoveryResult, type InlineBridgeExtension } from "./pi-bridge-hooks.js";
 
 interface PiSdk {
 	getAgentDir(): string;
 	SessionManager: {
-		open(file: string, opts?: unknown, cwd?: string): unknown;
+		open(file: string, sessionDir?: string, cwd?: string): unknown;
 	
 		list(cwd: string, sessionDir?: string): Promise<PiSessionListInfo[]>;
 	};
 	DefaultResourceLoader: new (options: {
 		cwd: string;
 		agentDir: string;
-		extensionFactories?: InlineBridgeExtension[];
+		extensionFactories?: Array<InlineBridgeExtension | BuiltinExtension>;
 		extensionsOverride?: (base: unknown) => unknown;
 	}) => { reload(options?: unknown): Promise<void> };
+	// pi 命令行自带的扩展；SDK 会话不会自动加载（老版本 SDK 没有这几个导出）
+	createCodemodeExtension?(): unknown;
+	createToolSearchExtension?(): unknown;
+	createMcpExtension?(): unknown;
 	createAgentSession(opts: {
 		session?: unknown;
 		sessionManager?: unknown;
@@ -27,6 +31,24 @@ interface PiSdk {
 		resourceLoader?: unknown;
 		customTools?: unknown[];
 	}): Promise<{ session: PiAgentSession }>;
+}
+
+/** `builtin: true` 让 settings.json 的 `-builtin:<name>` 照常生效；`replaceable` 让第三方同名扩展优先。 */
+interface BuiltinExtension {
+	name: string;
+	factory: unknown;
+	replaceable: true;
+	builtin: true;
+}
+
+/** 和 pi 命令行一致的 codemode / tool_search / MCP，子会话据此读取 agent 目录下的 mcp.json。 */
+export function builtinExtensions(sdk: Pick<PiSdk, "createCodemodeExtension" | "createToolSearchExtension" | "createMcpExtension">): BuiltinExtension[] {
+	if (!sdk.createCodemodeExtension || !sdk.createToolSearchExtension || !sdk.createMcpExtension) return [];
+	return [
+		{ name: "codemode", factory: sdk.createCodemodeExtension(), replaceable: true, builtin: true },
+		{ name: "tool-search", factory: sdk.createToolSearchExtension(), replaceable: true, builtin: true },
+		{ name: "mcp", factory: sdk.createMcpExtension(), replaceable: true, builtin: true },
+	];
 }
 
 interface PiSessionListInfo {
@@ -46,6 +68,9 @@ interface PiAgentSession {
 	subscribe(fn: (event: unknown) => void): () => void;
 	abort(): Promise<void>;
 	dispose(): void;
+	/** 向扩展发 session_start（MCP 在这时连接服务）；老版本 SDK 可能没有。 */
+	bindExtensions?(bindings: { onError?: (error: unknown) => void }): Promise<void>;
+	extensionRunner?: { emit(event: { type: "session_shutdown"; reason: "quit" }): Promise<unknown> };
 	compact(instructions?: string): Promise<{ summary?: string; tokens?: number }>;
 	setModel(model: { id: string; provider?: string }): Promise<void>;
 	modelRuntime: { getAvailable(providerId?: string): Promise<ReadonlyArray<{ id: string; provider?: string }>> };
@@ -145,7 +170,7 @@ export class PiSessionBackend implements SessionBackend {
 		const options: Record<string, unknown> = {
 			cwd,
 			agentDir,
-			extensionFactories: factory ? [factory] : [],
+			extensionFactories: [...builtinExtensions(sdk), ...(factory ? [factory] : [])],
 		};
 		// 被剔除的网关扩展数：正常为 1（桥自身）；0 说明子会话会再启动一个飞书长连接
 		let strippedGateways = 0;
@@ -182,7 +207,8 @@ export class PiSessionBackend implements SessionBackend {
 
 		let sessionManager: unknown;
 		try {
-			sessionManager = sdk.SessionManager.open(sessionFile, undefined, cwd);
+			// 显式传目录：pi 1.8 起省略时，分叉出的会话会落到 pi 的默认目录，/sessions 就看不到了
+			sessionManager = sdk.SessionManager.open(sessionFile, dirname(sessionFile), cwd);
 		} catch (err) {
 			this.deps.log?.("error", "feishu.session.open_failed", { sessionFile, error: err instanceof Error ? err.message : String(err) });
 			throw err;
@@ -201,6 +227,9 @@ export class PiSessionBackend implements SessionBackend {
 			...(resourceLoader ? { resourceLoader } : {}),
 		});
 		const agentSession = createdSession as PiAgentSession;
+		await agentSession.bindExtensions?.({
+			onError: (error) => this.deps.log?.("warn", "feishu.session.extension_error", { chatId: opts.chatId, error }),
+		});
 		// 埋点 —— 先量出扩展发现（ResourceLoader.reload）占多少，再决定要不要按 cwd 缓存
 		this.deps.log?.("info", "feishu.session.created", {
 			chatId: opts.chatId, sessionId: agentSession.sessionId, sessionFile,
@@ -225,7 +254,7 @@ export class PiSessionBackend implements SessionBackend {
 				await agentSession.abort();
 			},
 			async dispose() {
-				agentSession.dispose();
+				await shutdownSession(agentSession);
 			},
 			get modelId() { return agentSession.model?.id ?? "default"; },
 			async compact(instructions) {
@@ -323,6 +352,21 @@ export class PiSessionBackend implements SessionBackend {
 			},
 			...(agentSession.reload ? { async reload() { return reloadSession(agentSession); } } : {}),
 		};
+	}
+}
+
+/** SDK 的 dispose() 不通知扩展；先发 session_shutdown 让 MCP 等关掉子进程，扩展卡住时最多等 waitMs。 */
+export async function shutdownSession(session: Pick<PiAgentSession, "abort" | "dispose" | "extensionRunner">, waitMs = 5_000): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		if (session.extensionRunner) {
+			const aborted = session.abort().catch(() => undefined);
+			const closed = session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }).catch(() => undefined);
+			await Promise.race([Promise.all([aborted, closed]), new Promise((resolve) => { timer = setTimeout(resolve, waitMs); })]);
+		}
+	} finally {
+		clearTimeout(timer);
+		session.dispose();
 	}
 }
 
