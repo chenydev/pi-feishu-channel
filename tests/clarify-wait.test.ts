@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { holdEventLoop } from "./hold-event-loop.js";
 import { ClarificationStore, MAX_CLARIFY_WAIT_MS, buildClarificationCard, isAtomicClarificationCard, resolveClarifyWaitMs, skippedCardFor } from "../src/interaction/clarification-store.js";
 
 function makeStore() {
@@ -38,7 +39,7 @@ test("等到了：作答立刻让等待落定，返回答案", async () => {
 test("超时：不删记录（卡片还能点），并打上 timedOutAt 供「补充作答」标记", async () => {
 	const { store, advance } = makeStore();
 	const record = store.create(request());
-	const outcome = await store.waitForAnswer(record.id, 50);
+	const outcome = await holdEventLoop(() => store.waitForAnswer(record.id, 50));
 	advance(100);
 	assert.equal(outcome.kind, "timeout");
 	assert.equal(store.pendingCount(), 1, "超时不能把记录删掉");
@@ -189,7 +190,7 @@ test("打字答案正在被等待时：交给工具，消息不再进会话（wa
 test("打字答案在超时之后：标记为补充作答（late）", async () => {
 	const { store } = makeStore();
 	const record = store.create(request());
-	await store.waitForAnswer(record.id, 10);
+	await holdEventLoop(() => store.waitForAnswer(record.id, 10));
 	const outcome = store.attemptTextResponse("oc_1", "正式");
 	assert.equal(outcome.kind, "answered");
 	if (outcome.kind === "answered") {

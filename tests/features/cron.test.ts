@@ -10,6 +10,7 @@ import { fireCronJob } from "../../src/features/cron.js";
 import type { BridgeRuntime } from "../../src/runtime/bridge-runtime.js";
 import { PendingStore } from "../../src/session/pending-store.js";
 import { resolvePaths } from "../../src/config.js";
+import { holdEventLoop } from "../hold-event-loop.js";
 import { waitUntil } from "../integration/extension-harness.js";
 import { ADMIN, DM, T, USER, enabledIn, hasLogPrefix, withHarness } from "./helpers.js";
 
@@ -119,7 +120,8 @@ test("定时任务·真实审批链：无人审批时超时拒绝，关闭能力
 		const verdict = h.pi.emit("tool_call", { toolCallId: "cron-call", toolName: "write", input: { path: "a.txt", content: "x" } }, { cwd: "/", sessionManager: { getSessionId: () => h.sessions.sessionIdFor(DM) } });
 		t.mock.timers.reset();
 		await h.waitForMessage(DM, /"op":"approval"/);
-		assert.ok((await verdict as { block?: boolean } | undefined)?.block);
+		const decision = await holdEventLoop(async () => await verdict) as { block?: boolean } | undefined;
+		assert.ok(decision?.block);
 		h.sessions.release();
 		await h.waitForMessage(DM, /完成/);
 		const pending = join(resolvePaths(h.home).sessionDir, "..", "pending.jsonl");

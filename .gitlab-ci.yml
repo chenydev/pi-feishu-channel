@@ -1,5 +1,9 @@
 # GitHub 上的 CI 见 .github/workflows/ci.yml；这里负责在 GitLab 上检查，并在打 vX.Y.Z tag 时发布到本项目的 npm 包仓库
-image: node:24-bookworm-slim
+# Runner 连不上 Docker Hub 或 npm 官方源时，在项目 CI/CD 变量里设 NODE_IMAGE、NPM_CONFIG_REGISTRY 换成内网地址
+variables:
+  NODE_IMAGE: node:24-bookworm-slim
+
+image: $NODE_IMAGE
 
 stages: [check, publish]
 
